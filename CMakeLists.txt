@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: MIT
+#
+# hdslave Kerf, a subtractive instrument for sp16plugins.
+#
+#   Desktop:  cmake -S . -B build && cmake --build build
+#   The unit: cmake -S . -B build-unit -DCMAKE_TOOLCHAIN_FILE=cmake/sp16plugins-unit.cmake && cmake --build build-unit
+cmake_minimum_required(VERSION 3.16)
+project(Kerf VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+include(cmake/sp16plugins.cmake)
+
+# The file name is part of what a project may store (SPEC 1). Keep Kerf.clap.
+sp16plugins_add_plugin(Kerf
+  src/entry.cpp
+  src/plugin_base.cpp
+  src/canvas.cpp
+  src/engine.cpp
+  src/synth.cpp
+  src/synth_screen.cpp
+  src/presets.cpp)
+
+# The sample kernel must not contract multiplies into a fused add. That would move the last bit off the scalar path.
+set_source_files_properties(src/engine.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(Kerf PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
+
+add_executable(kerf-engine-test tests/engine_test.cpp src/engine.cpp)
+target_include_directories(kerf-engine-test PRIVATE src)
+target_compile_features(kerf-engine-test PRIVATE cxx_std_17)
+# Fixed load address so a QEMU plugin can mark the bench by the symbol's file address.
+if(UNIX AND NOT APPLE)
+  target_link_options(kerf-engine-test PRIVATE -no-pie)
+endif()
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(kerf-engine-test PRIVATE -Wall -Wextra -Wno-unused-parameter -ffp-contract=off)
+endif()
+
+set(SP16PLUGINS_CHECK "" CACHE FILEPATH "The conformance kit's sp16plugins-check, to run it with ctest")
+enable_testing()
+add_test(NAME engine COMMAND kerf-engine-test)
+if(SP16PLUGINS_CHECK)
+  if(APPLE)
+    set(_clap "$<TARGET_BUNDLE_DIR:Kerf>")
+  else()
+    set(_clap "$<TARGET_FILE:Kerf>")
+  endif()
+  add_test(NAME sp16plugins-check COMMAND ${SP16PLUGINS_CHECK} -j 3 ${_clap})
+endif()

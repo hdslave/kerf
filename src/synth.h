@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: MIT
+//
+// hdslave Kerf. Four voices, each two band-limited oscillators, a sub, noise and a resonant multimode filter.
+// The sample loop runs four voices in one NEON register (see engine.h). Parameter ids are permanent.
+#pragma once
+
+#include "canvas.h"
+#include "dsp.h"
+#include "engine.h"
+#include "plugin_base.h"
+
+#include <sixteen/screen-v1.h>
+
+namespace kerf
+{
+
+// The order is the order a host without remote-controls pages through, six encoders at a time (SPEC 6).
+enum SynthParam : clap_id
+{
+    kOsc1 = 1,
+    kOsc2,
+    kDetune,
+    kCutoff,
+    kResonance,
+    kLevel,
+    kMix1,
+    kMix2,
+    kSub,
+    kNoise,
+    kDrive,
+    kMode,
+    kAttack,
+    kDecay,
+    kSustain,
+    kRelease,
+    kFilterEnv,
+    kKeyTrack,
+    kGlide,
+    kLfoRate,
+    kLfoPitch,
+    kLfoFilter,
+    kPulse,
+    kLfoSync
+};
+constexpr uint32_t kSynthParamCount = 24;
+inline uint32_t synthIndex(SynthParam id)
+{
+    return id - 1;
+}
+
+struct SynthPreset
+{
+    const char* key;
+    const char* name;
+    double values[kSynthParamCount];
+};
+extern const SynthPreset kSynthPresets[];
+extern const uint32_t kSynthPresetCount;
+
+class Synth;
+
+class SynthScreen
+{
+  public:
+    explicit SynthScreen(Synth& synth) : synth_(synth) {}
+    void open(int width, int height);
+    void close() { endDrag(); }
+    uint32_t paint(Canvas& c, bool full, sixteen_screen_rect_t* dirty, uint32_t maxDirty);
+    bool touch(int32_t phase, int32_t x, int32_t y);
+    bool selectorTurn(int32_t delta);
+
+    static const sixteen_plugin_screen_t kVersion2;
+    static const sixteen_plugin_screen_v1_t kVersion1;
+
+  private:
+    enum Panel
+    {
+        kPad,
+        kEnvelope,
+        kInfo,
+        kVoices,
+        kPanels
+    };
+    struct View
+    {
+        double v[kSynthParamCount];
+        uint32_t voices;
+        bool dragging;
+    };
+    bool differs(Panel panel, const View& a, const View& b) const;
+    void draw(Canvas& c, Panel panel, const View& v);
+    void padValues(int32_t x, int32_t y, double& cutoff, double& resonance) const;
+    void endDrag();
+
+    Synth& synth_;
+    int width_ = 0, height_ = 0;
+    Rect rect_[kPanels];
+    View shown_{};
+    bool valid_ = false;
+    bool dragging_ = false;
+};
+
+class Synth final : public PluginBase
+{
+  public:
+    explicit Synth(const clap_host_t* host);
+    uint32_t voiceMask() const { return voiceMask_.load(std::memory_order_relaxed); }
+    SynthScreen& screen() { return screen_; }
+    bool loadPreset(const char* key);
+
+    static constexpr uint32_t kVoiceCount = kVoices;
+
+  protected:
+    bool onActivate(double sampleRate) override;
+    void onReset() override;
+    clap_process_status onProcess(const clap_process_t* p) override;
+    const void* onExtension(const char* id) override;
+    void onParamChanged(uint32_t index, double value) override;
+
+  private:
+    static constexpr uint32_t kChokeFrames = 64;
+
+    struct Held
+    {
+        int16_t port = 0, channel = 0, key = 0;
+        int32_t noteId = -1;
+        uint32_t order = 0;
+        float velocity = 0;
+    };
+
+    void handle(const clap_event_header_t* e, const clap_output_events_t* out);
+    void noteOn(const clap_event_note_t& n, const clap_output_events_t* out);
+    void noteOff(const clap_event_note_t& n, bool choke, const clap_output_events_t* out);
+    void expression(const clap_event_note_expression_t& n);
+    void render(float* left, float* right, uint32_t frames, uint32_t time, const clap_output_events_t* out);
+    void endVoice(const VoiceId& id, uint32_t time, const clap_output_events_t* out);
+    void updateRates();
+    void updateGlide();
+    void updateLfoInc();
+    void clearVoices();
+    bool rampsSettled() const;
+    bool idle() const;
+    float valueOf(SynthParam id) const { return static_cast<float>(value(synthIndex(id))); }
+    void retrigger(float targetSemi, bool keepPitch);
+    void adopt(const Held& note, bool fresh);
+    int newestHeld() const;
+
+    Voice voice_{};
+    VoiceId sounding_{};
+    Held held_[8]{};
+    int heldCount_ = 0;
+    uint32_t nextOrder_ = 1;
+    Ramp detune_, cutoff_, resonance_, level_, mix1_, mix2_, sub_, noise_, drive_;
+    Ramp filtEnv_, keyTrack_, lfoPitch_, lfoFilter_, pulse_;
+    float attackStep_ = 0, decayStep_ = 0, sustain_ = 0, glideCoeff_ = 0, lfoInc_ = 0, rate01_ = 0;
+    float channelBend_ = 0, channelPressure_ = 0;
+    int wave1_ = 0, wave2_ = 0, mode_ = 0, sync_ = 0;
+    double tempo_ = 120;
+    std::atomic<uint32_t> voiceMask_{0};
+    SynthScreen screen_{*this};
+};
+
+} // namespace kerf

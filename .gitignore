@@ -1,0 +1,5 @@
+build/
+build-unit/
+check-unit/
+*.zip
+.DS_Store
