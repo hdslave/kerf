@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //
-// hdslave Kerf. Four voices, each two band-limited oscillators, a sub, noise and a resonant multimode filter.
-// The sample loop runs four voices in one NEON register (see engine.h). Parameter ids are permanent.
+// hdslave Kerf. One monophonic voice: two band-limited oscillators, a sub, noise and a resonant multimode filter.
+// Oscillator phases, edge detection, drive clamping, envelope/boost and filter coefficients run in NEON registers
+// (see engine.h). Parameter ids are permanent.
 #pragma once
 
 #include "canvas.h"
@@ -140,6 +141,13 @@ class Synth final : public PluginBase
     void clearVoices();
     bool rampsSettled() const;
     bool idle() const;
+    float cutoffHz(float v) const;
+    void targetRamp(Ramp& r, float v)
+    {
+        r.setTarget(v);
+        if (! r.settled())
+            rampsMoving_ = true;
+    }
     float valueOf(SynthParam id) const { return static_cast<float>(value(synthIndex(id))); }
     void retrigger(float targetSemi, bool keepPitch);
     void adopt(const Held& note, bool fresh);
@@ -154,6 +162,9 @@ class Synth final : public PluginBase
     Ramp filtEnv_, keyTrack_, lfoPitch_, lfoFilter_, pulse_;
     float attackStep_ = 0, decayStep_ = 0, sustain_ = 0, glideCoeff_ = 0, lfoInc_ = 0, rate01_ = 0;
     float channelBend_ = 0, channelPressure_ = 0;
+    mutable float lastCutoff_ = -1.f;
+    mutable float cutoffHz_ = 1000.f;
+    mutable bool rampsMoving_ = false;
     int wave1_ = 0, wave2_ = 0, mode_ = 0, sync_ = 0;
     double tempo_ = 120;
     std::atomic<uint32_t> voiceMask_{0};

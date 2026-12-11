@@ -263,31 +263,168 @@ int main(int argc, char** argv)
         return 0;
     }
     bool ok = true;
-    {
+    auto checkUniform = [&](const char* label, int w1, int w2, int mode, uint32_t stage, float amp) {
         kerf::Voice voice{};
         kerf::VoiceId id{};
-        prime(voice, id, 48, 0.9f, kerf::kEnvAttack, 0.f);
-        constexpr uint32_t n = 64;
+        prime(voice, id, 48, 0.9f, stage, amp);
+        constexpr uint32_t n = 128;
         kerf::Frame frames[n];
         for (uint32_t i = 0; i < n; ++i)
-            frames[i] = musical(1, 1);
+        {
+            frames[i] = musical(w1, w2);
+            frames[i].mLp = mode == 0 ? 1.f : 0.f;
+            frames[i].mBp = mode == 1 ? 1.f : 0.f;
+            frames[i].mHp = mode == 2 ? 1.f : 0.f;
+            frames[i].mNotch = mode == 3 ? 1.f : 0.f;
+        }
         const uint32_t whole[] = {n};
         Rendered per = run(kerf::nativeKernel(), voice, id, frames, n, whole, 1);
         kerf::Voice again = voice;
-        std::vector<float> left(n), right(n);
-        kerf::renderVoice(kerf::nativeKernel(), again, id, false, frames, n, 44100.f, left.data(), right.data(), nullptr,
-                          nullptr, 0);
-        ok = sameBits(per.left, left, "uniform frame") && ok;
-        ok = sameBits(per.right, right, "uniform frame") && ok;
-        if (! sameVoice(per.voice, again))
+        std::vector<float> left(n, 0.f), right(n, 0.f);
+        kerf::EndEvent ends[4];
+        uint32_t endCount = 0;
+        kerf::renderVoice(kerf::nativeKernel(), again, id, true, frames, n, 44100.f, left.data(), right.data(), ends,
+                          &endCount, 0);
+        ok = sameBits(per.left, left, label) && ok;
+        ok = sameBits(per.right, right, label) && ok;
+        if (per.ends != endCount)
         {
-            std::fprintf(stderr, "uniform frame: voice state diverged\n");
+            std::fprintf(stderr, "%s: end count %u vs %u\n", label, per.ends, endCount);
             ok = false;
         }
-    }
+        if (! sameVoice(per.voice, again))
+        {
+            std::fprintf(stderr, "%s: voice state diverged\n", label);
+            ok = false;
+        }
+    };
+    checkUniform("uniform square lp attack", 1, 1, 0, kerf::kEnvAttack, 0.f);
+    checkUniform("uniform square lp decay", 1, 1, 0, kerf::kEnvDecay, 0.95f);
+    checkUniform("uniform square lp sustain", 1, 1, 0, kerf::kEnvSustain, 0.55f);
+    checkUniform("uniform square lp release", 1, 1, 0, kerf::kEnvRelease, 0.0005f);
+    checkUniform("uniform saw lp", 0, 0, 0, kerf::kEnvAttack, 0.f);
+    checkUniform("uniform tri-saw lp", 2, 0, 0, kerf::kEnvSustain, 0.55f);
+    checkUniform("uniform square bp", 1, 1, 1, kerf::kEnvSustain, 0.55f);
+    checkUniform("uniform saw hp", 0, 1, 2, kerf::kEnvRelease, 0.0005f);
+    checkUniform("uniform tri notch", 2, 2, 3, kerf::kEnvDecay, 0.95f);
     ok = scenario("saw", 0, 0, false) && ok;
     ok = scenario("square", 1, 1, false) && ok;
+    ok = scenario("triangle", 2, 2, false) && ok;
     ok = scenario("release", 0, 2, true) && ok;
+
+    // Verify sound improvements: PWM PolyBLEP placement, DC-centered narrow pulse, and Triangle PolyBLAMP.
+    auto checkPwmAndBlamp = [&]() -> bool {
+        bool good = true;
+        auto makeCleanFrame = [](int wave, float pw) {
+            kerf::Frame f{};
+            f.cutoffHz = 20000.f;
+            f.resonance = 0.f;
+            f.mix1 = 1.f;
+            f.mix2 = 0.f;
+            f.mixSub = 0.f;
+            f.mixNoise = 0.f;
+            f.driveGain = 0.f;
+            f.pw = pw;
+            f.detune = 0.f;
+            f.filtEnv = 0.f;
+            f.keyTrack = 0.f;
+            f.lfoInc = 0.f;
+            f.lfoPitch = 0.f;
+            f.lfoFilter = 0.f;
+            f.attackStep = 1.f;
+            f.decayStep = 1.f;
+            f.sustain = 1.f;
+            f.glideCoeff = 0.f;
+            f.wave1 = wave;
+            f.wave2 = wave;
+            f.mLp = 1.f;
+            return f;
+        };
+
+        // 1. PWM PolyBLEP placement at pw = 0.25 (A4 = 440 Hz @ 44100 Hz -> ~100.23 samples/cycle):
+        //    No phantom glitch near phase = 1 - pw = 0.75 (samples ~70..80 of a steady cycle).
+        {
+            constexpr uint32_t n = 512;
+            kerf::Voice v{};
+            kerf::VoiceId id{};
+            prime(v, id, 69, 1.f, kerf::kEnvSustain, 1.f);
+            v.until = kerf::kSnap;
+            kerf::Frame f = makeCleanFrame(1, 0.25f);
+            std::vector<float> l(n, 0.f), r(n, 0.f);
+            kerf::renderVoice(kerf::nativeKernel(), v, id, true, &f, n, 44100.f, l.data(), r.data(), nullptr, nullptr, 0);
+            // Measure max sample-to-sample jump in the low plateau (phase ~0.50..0.90 of cycle 3: samples 350..390).
+            float maxPlateauDiff = 0.f;
+            for (uint32_t i = 351; i <= 390; ++i)
+                maxPlateauDiff = std::max(maxPlateauDiff, std::fabs(l[i] - l[i - 1]));
+            if (maxPlateauDiff > 0.01f)
+            {
+                std::fprintf(stderr, "pwm plateau glitch near 1-pw: max diff %.6f\n", maxPlateauDiff);
+                good = false;
+            }
+        }
+
+        // 2. DC-centered PWM at narrow (0.20) and wide (0.80) pulse widths: in the linear region of warmDriven,
+        //    mean over settled cycles is ~0 (uncentered PWM would have ~±0.025 DC offset at mix1=0.1).
+        for (float pw : {0.20f, 0.80f})
+        {
+            constexpr uint32_t n = 4410; // ~44 cycles at 440 Hz
+            kerf::Voice v{};
+            kerf::VoiceId id{};
+            prime(v, id, 69, 1.f, kerf::kEnvSustain, 1.f);
+            v.until = kerf::kSnap;
+            kerf::Frame f = makeCleanFrame(1, pw);
+            f.mix1 = 0.1f;
+            std::vector<float> l(n, 0.f), r(n, 0.f);
+            kerf::renderVoice(kerf::nativeKernel(), v, id, true, &f, n, 44100.f, l.data(), r.data(), nullptr, nullptr, 0);
+            double sum = 0.0;
+            constexpr uint32_t start = 400;
+            constexpr uint32_t span = 4009;
+            for (uint32_t i = start; i < start + span; ++i)
+                sum += l[i];
+            const double mean = sum / static_cast<double>(span);
+            if (std::fabs(mean) > 0.0005)
+            {
+                std::fprintf(stderr, "pwm dc offset at pw=%.2f: mean=%.6f\n", pw, mean);
+                good = false;
+            }
+        }
+
+        // 3. Triangle PolyBLAMP: high note (C8, ~4186 Hz -> dt ~ 0.095) rounds corners vs low note (A4, dt ~ 0.010).
+        {
+            constexpr uint32_t n = 512;
+            kerf::Frame f = makeCleanFrame(2, 0.5f);
+            auto renderTri = [&](int key, kerf::Kernel kernel) {
+                kerf::Voice v{};
+                kerf::VoiceId id{};
+                prime(v, id, key, 1.f, kerf::kEnvSustain, 1.f);
+                v.until = kerf::kSnap;
+                std::vector<float> l(n, 0.f), r(n, 0.f);
+                kerf::renderVoice(kernel, v, id, true, &f, n, 44100.f, l.data(), r.data(), nullptr, nullptr, 0);
+                return l;
+            };
+            std::vector<float> low = renderTri(69, kerf::nativeKernel());
+            std::vector<float> high = renderTri(108, kerf::nativeKernel());
+            if (kerf::neonCompiled())
+            {
+                std::vector<float> highScalar = renderTri(108, kerf::Kernel::Scalar);
+                good = sameBits(highScalar, high, "high triangle blamp neon vs scalar") && good;
+            }
+            float lowPeak = 0.f, highPeak = 0.f;
+            for (uint32_t i = 64; i < n; ++i)
+            {
+                lowPeak = std::max(lowPeak, std::fabs(low[i]));
+                highPeak = std::max(highPeak, std::fabs(high[i]));
+            }
+            if (! (lowPeak > 0.50f && highPeak < lowPeak * 0.92f && highPeak > 0.35f))
+            {
+                std::fprintf(stderr, "triangle blamp peaks unexpected: low=%.6f high=%.6f\n", lowPeak, highPeak);
+                good = false;
+            }
+        }
+        return good;
+    };
+    ok = checkPwmAndBlamp() && ok;
+
     if (! ok)
     {
         std::fprintf(stderr, "engine test failed\n");

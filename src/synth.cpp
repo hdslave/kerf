@@ -10,6 +10,10 @@
 #include <cstring>
 #include <new>
 
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 namespace kerf
 {
 namespace
@@ -273,7 +277,7 @@ const clap_plugin_descriptor_t kSynthDescriptor = {
     "",
     "",
     "0.1.0",
-    "Monophonic subtractive synthesizer. Oscillator edges share one NEON register",
+    "Monophonic subtractive synthesizer laid out for ARM NEON",
     kSynthFeatures};
 
 namespace
@@ -326,6 +330,9 @@ void Synth::onReset()
     lfoPitch_.snap(valueOf(kLfoPitch));
     lfoFilter_.snap(valueOf(kLfoFilter));
     pulse_.snap(valueOf(kPulse));
+    rampsMoving_ = false;
+    lastCutoff_ = cutoff_.value();
+    cutoffHz_ = static_cast<float>(units::hz(lastCutoff_));
     wave1_ = choice(valueOf(kOsc1), 3);
     wave2_ = choice(valueOf(kOsc2), 3);
     mode_ = choice(valueOf(kMode), 4);
@@ -350,40 +357,40 @@ void Synth::onParamChanged(uint32_t index, double v)
         wave2_ = choice(v, 3);
         break;
     case kDetune:
-        detune_.setTarget(static_cast<float>(v));
+        targetRamp(detune_, static_cast<float>(v));
         break;
     case kCutoff:
-        cutoff_.setTarget(static_cast<float>(v));
+        targetRamp(cutoff_, static_cast<float>(v));
         break;
     case kResonance:
-        resonance_.setTarget(static_cast<float>(v));
+        targetRamp(resonance_, static_cast<float>(v));
         break;
     case kLevel:
-        level_.setTarget(units::gain(v));
+        targetRamp(level_, units::gain(v));
         break;
     case kMix1:
-        mix1_.setTarget(static_cast<float>(v));
+        targetRamp(mix1_, static_cast<float>(v));
         break;
     case kMix2:
-        mix2_.setTarget(static_cast<float>(v));
+        targetRamp(mix2_, static_cast<float>(v));
         break;
     case kSub:
-        sub_.setTarget(static_cast<float>(v));
+        targetRamp(sub_, static_cast<float>(v));
         break;
     case kNoise:
-        noise_.setTarget(static_cast<float>(v));
+        targetRamp(noise_, static_cast<float>(v));
         break;
     case kDrive:
-        drive_.setTarget(static_cast<float>(v));
+        targetRamp(drive_, static_cast<float>(v));
         break;
     case kMode:
         mode_ = choice(v, 4);
         break;
     case kFilterEnv:
-        filtEnv_.setTarget(static_cast<float>(v));
+        targetRamp(filtEnv_, static_cast<float>(v));
         break;
     case kKeyTrack:
-        keyTrack_.setTarget(static_cast<float>(v));
+        targetRamp(keyTrack_, static_cast<float>(v));
         break;
     case kGlide:
         updateGlide();
@@ -393,13 +400,13 @@ void Synth::onParamChanged(uint32_t index, double v)
         updateLfoInc();
         break;
     case kLfoPitch:
-        lfoPitch_.setTarget(static_cast<float>(v));
+        targetRamp(lfoPitch_, static_cast<float>(v));
         break;
     case kLfoFilter:
-        lfoFilter_.setTarget(static_cast<float>(v));
+        targetRamp(lfoFilter_, static_cast<float>(v));
         break;
     case kPulse:
-        pulse_.setTarget(static_cast<float>(v));
+        targetRamp(pulse_, static_cast<float>(v));
         break;
     case kLfoSync:
         sync_ = choice(v, 4);
@@ -475,9 +482,25 @@ void Synth::clearVoices()
 
 bool Synth::rampsSettled() const
 {
-    return detune_.settled() && cutoff_.settled() && resonance_.settled() && level_.settled() && mix1_.settled() &&
-           mix2_.settled() && sub_.settled() && noise_.settled() && drive_.settled() && filtEnv_.settled() &&
-           keyTrack_.settled() && lfoPitch_.settled() && lfoFilter_.settled() && pulse_.settled();
+    if (! rampsMoving_)
+        return true;
+    const bool done = detune_.settled() && cutoff_.settled() && resonance_.settled() && level_.settled() &&
+                      mix1_.settled() && mix2_.settled() && sub_.settled() && noise_.settled() && drive_.settled() &&
+                      filtEnv_.settled() && keyTrack_.settled() && lfoPitch_.settled() && lfoFilter_.settled() &&
+                      pulse_.settled();
+    if (done)
+        rampsMoving_ = false;
+    return done;
+}
+
+float Synth::cutoffHz(float v) const
+{
+    if (v != lastCutoff_)
+    {
+        lastCutoff_ = v;
+        cutoffHz_ = static_cast<float>(units::hz(v));
+    }
+    return cutoffHz_;
 }
 
 bool Synth::idle() const
@@ -487,9 +510,12 @@ bool Synth::idle() const
 
 clap_process_status Synth::onProcess(const clap_process_t* p)
 {
-    if (p->transport && (p->transport->flags & CLAP_TRANSPORT_HAS_TEMPO))
+    if (p->transport && (p->transport->flags & CLAP_TRANSPORT_HAS_TEMPO) && p->transport->tempo != tempo_)
+    {
         tempo_ = p->transport->tempo;
-    updateLfoInc();
+        if (sync_ != 0)
+            updateLfoInc();
+    }
 
     if (p->audio_outputs_count < 1 || p->audio_outputs[0].channel_count < 1 || ! p->audio_outputs[0].data32)
         return CLAP_PROCESS_ERROR;
@@ -569,7 +595,8 @@ void Synth::retrigger(float targetSemi, bool)
     voice_.phase1 = 0;
     voice_.phase2 = phaseOf(0.37f);
     voice_.phaseSub = 0;
-    voice_.inc1 = voice_.inc2 = voice_.incSub = 0.f;
+    voice_.phasePad = 0;
+    voice_.step1 = voice_.step2 = voice_.stepSub = voice_.stepPad = 0;
     voice_.inv1 = voice_.inv2 = voice_.invSub = 1.f;
     voice_.s1 = voice_.s2 = 0.f;
     voice_.a1 = 1.f;
@@ -735,8 +762,48 @@ void Synth::render(float* left, float* right, uint32_t frames, uint32_t time, co
         lfoFilter_.next();
         level_.next();
     };
+    auto applyLevel = [&](const float* srcL, const float* srcR, float* dstL, float* dstR, uint32_t count, float g) {
+        uint32_t i = 0;
+#if defined(__ARM_NEON)
+        const float32x4_t vg = vdupq_n_f32(g);
+        const float32x4_t vKnee = vdupq_n_f32(0.5f);
+        for (; i + 4 <= count; i += 4)
+        {
+            const float32x4_t xL = vmulq_f32(vld1q_f32(srcL + i), vg);
+            const float32x4_t xR = mono ? xL : vmulq_f32(vld1q_f32(srcR + i), vg);
+            const float32x4_t peak = mono ? vabsq_f32(xL) : vmaxq_f32(vabsq_f32(xL), vabsq_f32(xR));
+            uint32x4_t over;
+#if defined(__arm__) && ! defined(__aarch64__)
+            // Inline vcgt.f32 so GCC 11 softfp does not scalarize the compare through the stack.
+            asm("vcgt.f32 %q0, %q1, %q2" : "=w"(over) : "w"(peak), "w"(vKnee));
+#else
+            over = vcgtq_f32(peak, vKnee);
+#endif
+            const uint32x2_t folded = vorr_u32(vget_low_u32(over), vget_high_u32(over));
+            if (__builtin_expect((vget_lane_u32(folded, 0) | vget_lane_u32(folded, 1)) == 0, 1))
+            {
+                vst1q_f32(dstL + i, xL);
+                if (! mono)
+                    vst1q_f32(dstR + i, xR);
+                continue;
+            }
+            for (uint32_t j = 0; j < 4; ++j)
+            {
+                dstL[i + j] = soften(srcL[i + j] * g);
+                if (! mono)
+                    dstR[i + j] = soften(srcR[i + j] * g);
+            }
+        }
+#endif
+        for (; i < count; ++i)
+        {
+            dstL[i] = soften(srcL[i] * g);
+            if (! mono)
+                dstR[i] = soften(srcR[i] * g);
+        }
+    };
     auto fill = [&](Frame& f, bool step) {
-        f.cutoffHz = static_cast<float>(units::hz(pull(cutoff_, step)));
+        f.cutoffHz = cutoffHz(pull(cutoff_, step));
         f.resonance = pull(resonance_, step);
         f.mix1 = pull(mix1_, step) * kSourceScale;
         f.mix2 = pull(mix2_, step) * kSourceScale;
@@ -785,29 +852,20 @@ void Synth::render(float* left, float* right, uint32_t frames, uint32_t time, co
             Frame in;
             fill(in, false);
             const float g = level_.value();
-            float L[kMaxFrames];
-            float R[kMaxFrames];
+            alignas(32) float L[kMaxFrames];
+            alignas(32) float R[kMaxFrames];
             std::memset(L, 0, sizeof(float) * n);
             std::memset(R, 0, sizeof(float) * n);
             renderVoice(nativeKernel(), voice_, sounding_, true, &in, n, static_cast<float>(sampleRate_), L, R, ends,
                         &endCount, 0);
-            for (uint32_t i = 0; i < n; ++i)
-            {
-                if (mono)
-                    left[i] = soften(L[i] * g);
-                else
-                {
-                    left[i] = soften(L[i] * g);
-                    right[i] = soften(R[i] * g);
-                }
-            }
+            applyLevel(L, R, left, right, n, g);
         }
         else
         {
             Frame in[kMaxFrames];
             float level[kMaxFrames];
-            float L[kMaxFrames];
-            float R[kMaxFrames];
+            alignas(32) float L[kMaxFrames];
+            alignas(32) float R[kMaxFrames];
             for (uint32_t i = 0; i < n; ++i)
             {
                 fill(in[i], true);
