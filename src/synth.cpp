@@ -158,7 +158,120 @@ bool driveFromText(const char* text, double* out)
     double g;
     if (! numberFromText(text, &g))
         return false;
-    *out = g > 1.0 ? (g - 1.0) / 5.0 : g;
+    *out = g > 1.0 || std::strchr(text, 'x') || std::strchr(text, 'X') ? (g - 1.0) / 5.0 : g;
+    return true;
+}
+
+void curveText(double v, char* out, uint32_t size)
+{
+    std::snprintf(out, size, "%s", choice(v, 2) ? "Smooth" : "Classic");
+}
+bool curveFromText(const char* text, double* out)
+{
+    if (*text == 'C' || *text == 'c')
+        *out = 0;
+    else if (*text == 'S' || *text == 's')
+        *out = 1;
+    else
+        return numberFromText(text, out);
+    return true;
+}
+
+void intervalText(double v, char* out, uint32_t size)
+{
+    std::snprintf(out, size, "%+.0f st", v);
+}
+
+void tuningText(double v, char* out, uint32_t size)
+{
+    std::snprintf(out, size, "%s", choice(v, 2) ? "Pure" : "Equal");
+}
+
+bool tuningFromText(const char* text, double* out)
+{
+    if (*text == 'E' || *text == 'e')
+        *out = 0;
+    else if (*text == 'P' || *text == 'p')
+        *out = 1;
+    else
+        return numberFromText(text, out);
+    return true;
+}
+
+// Only control edits need this lookup. PluginBase clamps both intervals to
+// two octaves either side of the root. Shifting by 24 keeps indices positive.
+float intervalRatio(int steps, bool pure)
+{
+    static constexpr float equal[] = {
+        1.f, 1.059463094f, 1.122462048f, 1.189207115f, 1.259921050f, 1.334839854f,
+        1.414213562f, 1.498307077f, 1.587401052f, 1.681792831f, 1.781797436f, 1.887748625f};
+    static constexpr float just[] = {
+        1.f, 16.f / 15, 9.f / 8, 6.f / 5, 5.f / 4, 4.f / 3, 45.f / 32, 3.f / 2, 8.f / 5, 5.f / 3, 16.f / 9, 15.f / 8};
+    static constexpr float octaves[] = {.25f, .5f, 1.f, 2.f, 4.f};
+    const unsigned n = static_cast<unsigned>(steps + 24);
+    return (pure ? just : equal)[n % 12] * octaves[n / 12];
+}
+
+void filterDecayText(double v, char* out, uint32_t size)
+{
+    if (v == 0.)
+        std::snprintf(out, size, "Linked");
+    else
+        units::timeText(v, out, size);
+}
+
+bool filterDecayFromText(const char* text, double* out)
+{
+    if (*text == 'L' || *text == 'l')
+    {
+        *out = 0;
+        return true;
+    }
+    if (! units::timeFromText(text, out))
+        return false;
+    // Even a displayed time of 1 ms means a separate envelope.
+    *out = std::max(0.001, *out);
+    return true;
+}
+
+constexpr uint32_t kBlendLengths[] = {0, 8, 16, 32};
+
+void blendText(double v, char* out, uint32_t size)
+{
+    static const char* names[] = {"Off", "8 samples", "16 samples", "32 samples"};
+    std::snprintf(out, size, "%s", names[choice(v, 4)]);
+}
+
+bool blendFromText(const char* text, double* out)
+{
+    if (*text == 'O' || *text == 'o')
+    {
+        *out = 0;
+        return true;
+    }
+    if (! numberFromText(text, out))
+        return false;
+    for (unsigned i = 1; i < 4; ++i)
+        if (*out == kBlendLengths[i])
+            *out = i;
+    return true;
+}
+
+void triggerText(double v, char* out, uint32_t size)
+{
+    static const char* names[] = {"Auto", "Legato", "Retrigger"};
+    std::snprintf(out, size, "%s", names[choice(v, 3)]);
+}
+bool triggerFromText(const char* text, double* out)
+{
+    if (*text == 'A' || *text == 'a')
+        *out = 0;
+    else if (*text == 'L' || *text == 'l')
+        *out = 1;
+    else if (*text == 'R' || *text == 'r')
+        *out = 2;
+    else
+        return numberFromText(text, out);
     return true;
 }
 
@@ -209,7 +322,7 @@ bool lfoFromText(const char* text, double* out)
     return true;
 }
 
-const ParamInfo kSynthParams[kSynthParamCount] = {
+constexpr ParamInfo kSynthParams[kSynthParamCount] = {
     {kOsc1, "Osc 1", 0, 2, 0, kEnum, waveText, waveFromText},
     {kOsc2, "Osc 2", 0, 2, 0, kEnum, waveText, waveFromText},
     {kDetune, "Detune", -12, 12, 0.07, kAuto, semiText, numberFromText},
@@ -234,6 +347,19 @@ const ParamInfo kSynthParams[kSynthParamCount] = {
     {kLfoFilter, "LFO filter", 0, 4, 0, kAuto, octText, numberFromText},
     {kPulse, "Pulse width", 0, 1, 0.5, kAuto, pulseText, pulseFromText},
     {kLfoSync, "LFO sync", 0, 3, 0, kEnum, syncText, syncFromText},
+    {kDriveCurve, "Drive curve", 0, 1, 0, kEnum, curveText, curveFromText},
+    {kInputTrim, "Input trim", -12, 0, 0, kAuto, units::dbText, numberFromText},
+    {kVelocityFilter, "Velocity to cutoff", 0, 4, 0, kAuto, octText, numberFromText},
+    {kPitchStart, "Pitch start", -36, 36, 0, kAuto, semiText, numberFromText},
+    {kPitchDecay, "Pitch decay", 0, 1, 0.25, kAuto, units::timeText, units::timeFromText},
+    {kOsc2Phase, "Osc 2 phase", 0, 1, 0.37, kAuto, units::percentText, units::percentFromText},
+    {kTrigger, "Trigger", 0, 2, 0, kEnum, triggerText, triggerFromText},
+    {kFilterDecay, "Filter decay", 0, 1, 0, kAuto, filterDecayText, filterDecayFromText},
+    {kLfoPhase, "LFO phase", 0, 1, 0, kAuto, units::percentText, units::percentFromText},
+    {kNoteBlend, "Note blend", 0, 3, 0, kEnum, blendText, blendFromText},
+    {kOsc2Interval, "Osc 2 interval", -24, 24, 0, kAuto | CLAP_PARAM_IS_STEPPED, intervalText, numberFromText},
+    {kSubInterval, "Sub interval", -24, 24, -12, kAuto | CLAP_PARAM_IS_STEPPED, intervalText, numberFromText},
+    {kTuning, "Tuning", 0, 1, 0, kEnum, tuningText, tuningFromText},
 };
 
 const RemotePage kSynthPages[] = {
@@ -241,6 +367,11 @@ const RemotePage kSynthPages[] = {
     {"Mix", {kMix1, kMix2, kSub, kNoise, kDrive, kMode, kNone, kNone}},
     {"Envelope", {kAttack, kDecay, kSustain, kRelease, kFilterEnv, kKeyTrack, kNone, kNone}},
     {"Motion", {kGlide, kLfoRate, kLfoPitch, kLfoFilter, kPulse, kLfoSync, kNone, kNone}},
+    {"Drive", {kDriveCurve, kDrive, kCutoff, kResonance, kSub, kLevel, kNone, kNone}},
+    {"Dynamics", {kInputTrim, kVelocityFilter, kCutoff, kFilterEnv, kDrive, kLevel, kNone, kNone}},
+    {"Articulation", {kPitchStart, kPitchDecay, kOsc2Phase, kTrigger, kGlide, kAttack, kNone, kNone}},
+    {"Contour", {kFilterDecay, kFilterEnv, kCutoff, kResonance, kLfoPhase, kNoteBlend, kNone, kNone}},
+    {"Harmony", {kOsc2Interval, kDetune, kMix2, kSubInterval, kSub, kTuning, kNone, kNone}},
 };
 
 const char* const kSynthFeatures[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER,
@@ -276,13 +407,13 @@ const clap_plugin_descriptor_t kSynthDescriptor = {
     "",
     "",
     "",
-    "0.1.0",
+    "0.6.1",
     "Monophonic subtractive synthesizer laid out for ARM NEON",
     kSynthFeatures};
 
 namespace
 {
-const PluginDef kSynthDef = {&kSynthDescriptor, kSynthParams, paramCountOf(kSynthParams), kSynthPages, 4, false, 1};
+const PluginDef kSynthDef = {&kSynthDescriptor, kSynthParams, paramCountOf(kSynthParams), kSynthPages, 9, false, 1};
 }
 
 Synth::Synth(const clap_host_t* host) : PluginBase(host, kSynthDef) {}
@@ -300,16 +431,17 @@ bool Synth::onActivate(double sampleRate)
     cutoff_.setLength(rampFrames);
     resonance_.setLength(rampFrames);
     level_.setLength(rampFrames);
-    mix1_.setLength(rampFrames);
-    mix2_.setLength(rampFrames);
-    sub_.setLength(rampFrames);
-    noise_.setLength(rampFrames);
-    drive_.setLength(rampFrames);
+    sources_.mix1.setLength(rampFrames);
+    sources_.mix2.setLength(rampFrames);
+    sources_.sub.setLength(rampFrames);
+    sources_.noise.setLength(rampFrames);
+    sources_.drive.setLength(rampFrames);
+    sources_.smooth.setLength(rampFrames);
     filtEnv_.setLength(rampFrames);
     keyTrack_.setLength(rampFrames);
     lfoPitch_.setLength(rampFrames);
     lfoFilter_.setLength(rampFrames);
-    pulse_.setLength(rampFrames);
+    sources_.pulse.setLength(rampFrames);
     onReset();
     return true;
 }
@@ -319,20 +451,28 @@ void Synth::onReset()
     detune_.snap(valueOf(kDetune));
     cutoff_.snap(valueOf(kCutoff));
     resonance_.snap(valueOf(kResonance));
-    level_.snap(units::gain(valueOf(kLevel)));
-    mix1_.snap(valueOf(kMix1));
-    mix2_.snap(valueOf(kMix2));
-    sub_.snap(valueOf(kSub));
-    noise_.snap(valueOf(kNoise));
-    drive_.snap(valueOf(kDrive));
+    baseLevel_ = units::gain(valueOf(kLevel));
+    driveMix_ = valueOf(kDrive);
+    smoothDrive_ = valueOf(kDriveCurve) != 0.f;
+    sources_.smooth.snap(smoothDrive_ ? 1.f : 0.f);
+    level_.snap(outputGain());
+    inputTrim_ = units::gain(value(synthIndex(kInputTrim)));
+    velocityDepth_ = valueOf(kVelocityFilter) / kPressureOctaves;
+    velocityOffset_ = 0.f;
+    mix1_ = valueOf(kMix1);
+    mix2_ = valueOf(kMix2);
+    sub_ = valueOf(kSub);
+    noise_ = valueOf(kNoise);
+    setSourceLevels(true);
+    sources_.drive.snap(valueOf(kDrive));
     filtEnv_.snap(valueOf(kFilterEnv));
     keyTrack_.snap(valueOf(kKeyTrack));
     lfoPitch_.snap(valueOf(kLfoPitch));
     lfoFilter_.snap(valueOf(kLfoFilter));
-    pulse_.snap(valueOf(kPulse));
+    sources_.pulse.snap(valueOf(kPulse));
     rampsMoving_ = false;
     lastCutoff_ = cutoff_.value();
-    cutoffHz_ = static_cast<float>(units::hz(lastCutoff_));
+    cutoffHz_ = units::cutoffHz(lastCutoff_);
     wave1_ = choice(valueOf(kOsc1), 3);
     wave2_ = choice(valueOf(kOsc2), 3);
     mode_ = choice(valueOf(kMode), 4);
@@ -340,21 +480,100 @@ void Synth::onReset()
     rate01_ = valueOf(kLfoRate);
     channelBend_ = 0;
     channelPressure_ = 0;
-    updateRates();
+    for (auto id : {kAttack, kDecay, kSustain, kRelease})
+        updateRate(id, valueOf(id));
     updateGlide();
+    pitchStart_ = valueOf(kPitchStart);
+    pitchKeep_ = decayMultiplier(valueOf(kPitchDecay));
+    filterKeep_ = valueOf(kFilterDecay) > 0.f ? decayMultiplier(valueOf(kFilterDecay)) : 0.f;
+    lfoStart_ = phaseUnit(phaseOf(valueOf(kLfoPhase)));
+    blendLength_ = kBlendLengths[choice(valueOf(kNoteBlend), 4)];
+    blendLeft_ = 0;
+    previous_ = 0.f;
+    osc2Phase_ = phaseOf(valueOf(kOsc2Phase));
+    trigger_ = static_cast<Trigger>(choice(valueOf(kTrigger), 3));
+    osc2Interval_ = static_cast<int>(valueOf(kOsc2Interval));
+    subInterval_ = static_cast<int>(valueOf(kSubInterval));
+    pure_ = valueOf(kTuning) != 0.f;
+    nextOsc2_ = intervalRatio(osc2Interval_, pure_);
+    nextSub_ = intervalRatio(subInterval_, pure_);
     updateLfoInc();
     clearVoices();
 }
 
+// Fold trim into the four existing 10 ms ramps. A trim change leaves the stored
+// mix and the filter opening alone. The output Level remains independent.
+void Synth::setSourceLevels(bool snap)
+{
+    auto set = [&](Ramp& ramp, float amount) {
+        if (snap)
+            ramp.snap(amount * inputTrim_);
+        else
+            targetRamp(ramp, amount * inputTrim_);
+    };
+    set(sources_.mix1, mix1_);
+    set(sources_.mix2, mix2_);
+    set(sources_.sub, sub_);
+    set(sources_.noise, noise_);
+}
+
 void Synth::onParamChanged(uint32_t index, double v)
 {
-    switch (PluginBase::param(index).id)
+    // PluginBase already rounded and clamped every stepped value.
+    // The event slicer verifies the contiguous id layout at compile time.
+    const clap_id id = index + 1;
+    switch (id)
+    {
+    case kLevel:
+        // Level is applied after the voice. Changing it cannot invalidate
+        // the oscillator or filter coefficients, even partway into a tick.
+        baseLevel_ = units::gain(v);
+        targetRamp(level_, outputGain());
+        screenChanged();
+        return;
+    case kOsc2Interval:
+        osc2Interval_ = static_cast<int>(v);
+        nextOsc2_ = intervalRatio(osc2Interval_, pure_);
+        return;
+    case kSubInterval:
+        subInterval_ = static_cast<int>(v);
+        nextSub_ = intervalRatio(subInterval_, pure_);
+        return;
+    case kTuning:
+        pure_ = v != 0.;
+        nextOsc2_ = intervalRatio(osc2Interval_, pure_);
+        nextSub_ = intervalRatio(subInterval_, pure_);
+        return;
+    case kPitchStart:
+        pitchStart_ = static_cast<float>(v);
+        return;
+    case kPitchDecay:
+        pitchKeep_ = decayMultiplier(static_cast<float>(v));
+        return;
+    case kFilterDecay:
+        filterKeep_ = v > 0. ? decayMultiplier(static_cast<float>(v)) : 0.f;
+        return;
+    case kLfoPhase:
+        lfoStart_ = phaseUnit(phaseOf(static_cast<float>(v)));
+        return;
+    case kNoteBlend:
+        blendLength_ = kBlendLengths[static_cast<int>(v)];
+        return;
+    case kOsc2Phase:
+        osc2Phase_ = phaseOf(static_cast<float>(v));
+        return;
+    case kTrigger:
+        trigger_ = static_cast<Trigger>(v);
+        return;
+    }
+    prepared_.valid = false;
+    switch (id)
     {
     case kOsc1:
-        wave1_ = choice(v, 3);
+        wave1_ = static_cast<int>(v);
         break;
     case kOsc2:
-        wave2_ = choice(v, 3);
+        wave2_ = static_cast<int>(v);
         break;
     case kDetune:
         targetRamp(detune_, static_cast<float>(v));
@@ -365,26 +584,43 @@ void Synth::onParamChanged(uint32_t index, double v)
     case kResonance:
         targetRamp(resonance_, static_cast<float>(v));
         break;
-    case kLevel:
-        targetRamp(level_, units::gain(v));
-        break;
     case kMix1:
-        targetRamp(mix1_, static_cast<float>(v));
+        mix1_ = static_cast<float>(v);
+        targetRamp(sources_.mix1, mix1_ * inputTrim_);
         break;
     case kMix2:
-        targetRamp(mix2_, static_cast<float>(v));
+        mix2_ = static_cast<float>(v);
+        targetRamp(sources_.mix2, mix2_ * inputTrim_);
         break;
     case kSub:
-        targetRamp(sub_, static_cast<float>(v));
+        sub_ = static_cast<float>(v);
+        targetRamp(sources_.sub, sub_ * inputTrim_);
         break;
     case kNoise:
-        targetRamp(noise_, static_cast<float>(v));
+        noise_ = static_cast<float>(v);
+        targetRamp(sources_.noise, noise_ * inputTrim_);
+        break;
+    case kInputTrim:
+        inputTrim_ = units::gain(v);
+        setSourceLevels(false);
+        break;
+    case kVelocityFilter:
+        velocityDepth_ = static_cast<float>(v) / kPressureOctaves;
+        updateVelocityFilter();
         break;
     case kDrive:
-        targetRamp(drive_, static_cast<float>(v));
+        driveMix_ = static_cast<float>(v);
+        targetRamp(sources_.drive, driveMix_);
+        if (smoothDrive_)
+            targetRamp(level_, outputGain());
+        break;
+    case kDriveCurve:
+        smoothDrive_ = v != 0;
+        targetRamp(sources_.smooth, smoothDrive_ ? 1.f : 0.f);
+        targetRamp(level_, outputGain());
         break;
     case kMode:
-        mode_ = choice(v, 4);
+        mode_ = static_cast<int>(v);
         break;
     case kFilterEnv:
         targetRamp(filtEnv_, static_cast<float>(v));
@@ -406,14 +642,17 @@ void Synth::onParamChanged(uint32_t index, double v)
         targetRamp(lfoFilter_, static_cast<float>(v));
         break;
     case kPulse:
-        targetRamp(pulse_, static_cast<float>(v));
+        targetRamp(sources_.pulse, static_cast<float>(v));
         break;
     case kLfoSync:
-        sync_ = choice(v, 4);
+        sync_ = static_cast<int>(v);
         updateLfoInc();
         break;
-    default:
-        updateRates();
+    case kAttack:
+    case kDecay:
+    case kSustain:
+    case kRelease:
+        updateRate(id, static_cast<float>(v));
         break;
     }
     screenChanged();
@@ -434,14 +673,30 @@ float settleCoeff(double frames, double depth)
 }
 } // namespace
 
-void Synth::updateRates()
+// Latch release into the voice only at note-off, even when it changes during a tail.
+void Synth::updateRate(clap_id id, float value)
 {
-    const auto frames = [this](SynthParam id) {
-        return std::max(1.0, units::seconds(valueOf(id)) * sampleRate_);
-    };
-    sustain_ = valueOf(kSustain);
-    attackStep_ = settleCoeff(frames(kAttack), 6.907755);
-    decayStep_ = settleCoeff(frames(kDecay), 4.5);
+    if (id == kSustain)
+    {
+        sustain_ = value;
+        return;
+    }
+    const double frames = units::seconds(value) * sampleRate_;
+    if (id == kAttack)
+        attackStep_ = settleCoeff(frames, 6.907755);
+    else if (id == kDecay)
+        decayStep_ = settleCoeff(frames, 4.5);
+    else if (id == kRelease)
+        releaseStep_ = settleCoeff(frames, 8.5);
+}
+
+float Synth::decayMultiplier(float amount) const
+{
+    // The indicated duration takes the initial value down to one percent.
+    const double frames = units::seconds(amount) * sampleRate_;
+    const double x = -4.605170185988092 * kControlFrames / frames;
+    float result;
+    return units::controlExp(x, 1., result) ? result : static_cast<float>(std::exp(x));
 }
 
 void Synth::updateGlide()
@@ -458,6 +713,7 @@ void Synth::updateGlide()
 
 void Synth::updateLfoInc()
 {
+    prepared_.valid = false;
     float hz;
     if (sync_ == 0)
         hz = 0.05f * std::exp2(rate01_ * 8.643856f);
@@ -480,32 +736,42 @@ void Synth::clearVoices()
     screenChanged();
 }
 
-bool Synth::rampsSettled() const
+void Synth::advanceControls(uint32_t n)
+{
+    cutoff_.advance(n);
+    resonance_.advance(n);
+    detune_.advance(n);
+    filtEnv_.advance(n);
+    keyTrack_.advance(n);
+    lfoPitch_.advance(n);
+    lfoFilter_.advance(n);
+}
+
+bool Synth::voiceRampsSettled() const
 {
     if (! rampsMoving_)
         return true;
-    const bool done = detune_.settled() && cutoff_.settled() && resonance_.settled() && level_.settled() &&
-                      mix1_.settled() && mix2_.settled() && sub_.settled() && noise_.settled() && drive_.settled() &&
-                      filtEnv_.settled() && keyTrack_.settled() && lfoPitch_.settled() && lfoFilter_.settled() &&
-                      pulse_.settled();
-    if (done)
+    const bool done = detune_.settled() && cutoff_.settled() && resonance_.settled() &&
+                      filtEnv_.settled() && keyTrack_.settled() && lfoPitch_.settled() &&
+                      lfoFilter_.settled() && sources_.settled();
+    if (done && level_.settled())
         rampsMoving_ = false;
     return done;
 }
 
+#if defined(__arm__) && ! defined(__aarch64__)
+// Align the sweep conversion and its double-precision literal pool
+// to the unit's 32-byte instruction and data cache lines.
+__attribute__((aligned(32)))
+#endif
 float Synth::cutoffHz(float v) const
 {
     if (v != lastCutoff_)
     {
         lastCutoff_ = v;
-        cutoffHz_ = static_cast<float>(units::hz(v));
+        cutoffHz_ = units::cutoffHz(v);
     }
     return cutoffHz_;
-}
-
-bool Synth::idle() const
-{
-    return voice_.stage == kEnvOff;
 }
 
 clap_process_status Synth::onProcess(const clap_process_t* p)
@@ -522,7 +788,7 @@ clap_process_status Synth::onProcess(const clap_process_t* p)
     float* left = p->audio_outputs[0].data32[0];
     float* right = p->audio_outputs[0].channel_count > 1 ? p->audio_outputs[0].data32[1] : left;
 
-    slices(
+    slices<kSynthParams>(
         p, [&](uint32_t from, uint32_t to) { render(left + from, right + from, to - from, from, p->out_events); },
         [&](const clap_event_header_t* e) { handle(e, p->out_events); });
 
@@ -532,12 +798,12 @@ clap_process_status Synth::onProcess(const clap_process_t* p)
         voiceMask_.store(mask, std::memory_order_relaxed);
         screenChanged();
     }
-    return mask == 0 && idle() && rampsSettled() ? CLAP_PROCESS_SLEEP : CLAP_PROCESS_CONTINUE;
+    return mask == 0 && rampsSettled() ? CLAP_PROCESS_SLEEP : CLAP_PROCESS_CONTINUE;
 }
 
 void Synth::handle(const clap_event_header_t* e, const clap_output_events_t* out)
 {
-    if (paramEvent(e) || e->space_id != CLAP_CORE_EVENT_SPACE_ID)
+    if (e->space_id != CLAP_CORE_EVENT_SPACE_ID)
         return;
     switch (e->type)
     {
@@ -556,10 +822,11 @@ void Synth::handle(const clap_event_header_t* e, const clap_output_events_t* out
     case CLAP_EVENT_TRANSPORT:
     {
         const auto* t = reinterpret_cast<const clap_event_transport_t*>(e);
-        if (t->flags & CLAP_TRANSPORT_HAS_TEMPO)
+        if ((t->flags & CLAP_TRANSPORT_HAS_TEMPO) && t->tempo != tempo_)
         {
             tempo_ = t->tempo;
-            updateLfoInc();
+            if (sync_ != 0)
+                updateLfoInc();
         }
         break;
     }
@@ -590,14 +857,19 @@ int Synth::newestHeld() const
     return best;
 }
 
-void Synth::retrigger(float targetSemi, bool)
+void Synth::retrigger(float targetSemi, bool keepPitch)
 {
+    // A lock during a held note is for the next attack, even if some
+    // other parameter invalidates the prepared coefficients in the meantime.
+    prepared_.frame.osc2Ratio = nextOsc2_;
+    prepared_.frame.subRatio = nextSub_;
     voice_.phase1 = 0;
-    voice_.phase2 = phaseOf(0.37f);
+    voice_.phase2 = osc2Phase_;
     voice_.phaseSub = 0;
     voice_.phasePad = 0;
     voice_.step1 = voice_.step2 = voice_.stepSub = voice_.stepPad = 0;
-    voice_.inv1 = voice_.inv2 = voice_.invSub = 1.f;
+    voice_.pitchOffset = pitchStart_;
+    voice_.pitchKeep = pitchKeep_;
     voice_.s1 = voice_.s2 = 0.f;
     voice_.a1 = 1.f;
     voice_.a2 = voice_.a3 = 0.f;
@@ -605,29 +877,43 @@ void Synth::retrigger(float targetSemi, bool)
     voice_.boost = voice_.boostT = 1.f;
     voice_.amp = 0.f;
     voice_.fall = 0.f;
-    voice_.gainL = voice_.gainR = 0.f;
-    voice_.lfoPhase = 0.f;
+    voice_.gain = 0.f;
+    voice_.lfoPhase = lfoStart_;
+    voice_.filterKeep = filterKeep_;
+    voice_.filterDecay = filterKeep_ == 0.f ? 0.f : 1.f;
     voice_.until = kSnap;
     voice_.stage = kEnvAttack;
     uint32_t seed = 0xA341316Cu ^ (static_cast<uint32_t>(sounding_.key) * 0x9E3779B9u) ^ (sounding_.order * 0x85EBCA6Bu);
     if (seed == 0)
         seed = 1;
     voice_.rng = seed;
-    voice_.currentSemi = targetSemi;
+    if (! keepPitch)
+        voice_.currentSemi = targetSemi;
 }
 
 void Synth::adopt(const Held& note, bool retriggerNote)
 {
+    prepared_.valid = false;
+    // A fresh phrase has no previous signal. Connecting an occupied voice
+    // uses the actual last output, including any partly finished blend.
+    blendLeft_ = 0;
+    if (blendLength_ && voice_.stage != kEnvOff)
+    {
+        blendFrom_ = previous_;
+        blendLeft_ = blendLength_;
+        blendStep_ = 1.f / static_cast<float>(blendLength_);
+    }
     sounding_.port = note.port;
     sounding_.channel = note.channel;
     sounding_.key = note.key;
     sounding_.noteId = note.noteId;
     sounding_.order = note.order;
     sounding_.velocity = note.velocity;
+    updateVelocityFilter();
     sounding_.bend = 0.f;
     sounding_.pressure = 0.f;
     if (retriggerNote)
-        retrigger(static_cast<float>(note.key - 69), false);
+        retrigger(static_cast<float>(note.key - 69), held(voice_.stage) && glideCoeff_ != 0.f);
     else
         voice_.until = 0;
 }
@@ -636,6 +922,10 @@ void Synth::noteOn(const clap_event_note_t& n, const clap_output_events_t* out)
 {
     if (n.key < 0 || n.key > 127)
         return;
+    // An interrupted release no longer owns a voice. Report its end before
+    // adopting the new id, even if the new attack reuses the same key.
+    if (voice_.stage == kEnvRelease || voice_.stage == kEnvChoke)
+        endVoice(sounding_, n.header.time, out);
     if (heldCount_ == 8)
     {
         int oldest = 0;
@@ -659,7 +949,7 @@ void Synth::noteOn(const clap_event_note_t& n, const clap_output_events_t* out)
     h.order = nextOrder_++;
     h.velocity = static_cast<float>(std::min(1.0, std::max(0.0, n.velocity)));
     const bool sounding = held(voice_.stage);
-    adopt(h, ! sounding || glideCoeff_ == 0.f);
+    adopt(h, ! sounding || trigger_ == Retrigger || (trigger_ == Auto && glideCoeff_ == 0.f));
 }
 
 void Synth::noteOff(const clap_event_note_t& n, bool choke, const clap_output_events_t* out)
@@ -691,7 +981,7 @@ void Synth::noteOff(const clap_event_note_t& n, bool choke, const clap_output_ev
     heldCount_ = kept;
     if (heldCount_ == 0)
     {
-        if (choke && voice_.stage != kEnvOff)
+        if (choke && soundingDropped)
         {
             voice_.stage = kEnvChoke;
             voice_.fall = settleCoeff(kChokeFrames, 9.2);
@@ -699,7 +989,7 @@ void Synth::noteOff(const clap_event_note_t& n, bool choke, const clap_output_ev
         else if (held(voice_.stage))
         {
             voice_.stage = kEnvRelease;
-            voice_.fall = settleCoeff(std::max(1.0, units::seconds(valueOf(kRelease)) * sampleRate_), 8.5);
+            voice_.fall = releaseStep_;
         }
     }
     else if (soundingDropped)
@@ -711,6 +1001,7 @@ void Synth::noteOff(const clap_event_note_t& n, bool choke, const clap_output_ev
 
 void Synth::expression(const clap_event_note_expression_t& n)
 {
+    prepared_.valid = false;
     const bool tuning = n.expression_id == CLAP_NOTE_EXPRESSION_TUNING;
     const bool pressure = n.expression_id == CLAP_NOTE_EXPRESSION_PRESSURE;
     if (! tuning && ! pressure)
@@ -732,9 +1023,68 @@ void Synth::expression(const clap_event_note_expression_t& n)
         sounding_.pressure = std::min(1.f, std::max(0.f, v));
 }
 
-void Synth::render(float* left, float* right, uint32_t frames, uint32_t time, const clap_output_events_t* out)
+namespace
 {
-    const bool mono = left == right;
+// Clear common host and control spans in place without calling the C library.
+// No alignment beyond the host's float alignment is required.
+inline void clearAudio(float* dst, uint32_t count)
+{
+#if defined(__ARM_NEON)
+    const auto zero = vdupq_n_f32(0.f);
+#if defined(__arm__) && ! defined(__aarch64__)
+    // A pair of NEON stores clears one period without scalar pointer arithmetic.
+    // No alignment hint: some hosts supply only float alignment.
+    if (count >= 16)
+    {
+        uint32_t groups = count / 16;
+        asm volatile("veor q0, q0, q0\n\t"
+                     "veor q1, q1, q1\n\t"
+                     "1: vst1.32 {d0-d3}, [%0]!\n\t"
+                     "subs %1, %1, #1\n\t"
+                     "vst1.32 {d0-d3}, [%0]!\n\t"
+                     "bne 1b"
+                     : "+r"(dst), "+r"(groups) : : "q0", "q1", "cc", "memory");
+        count &= 15;
+        if (! count)
+            return;
+    }
+#else
+    while (count >= 16)
+    {
+        vst1q_f32(dst, zero);
+        vst1q_f32(dst + 4, zero);
+        vst1q_f32(dst + 8, zero);
+        vst1q_f32(dst + 12, zero);
+        dst += 16;
+        count -= 16;
+    }
+#endif
+    if (count & 8)
+    {
+        vst1q_f32(dst, zero);
+        vst1q_f32(dst + 4, zero);
+        dst += 8;
+    }
+    if (count & 4)
+    {
+        vst1q_f32(dst, zero);
+        dst += 4;
+    }
+    if (count & 2)
+    {
+        vst1_f32(dst, vget_low_f32(zero));
+        dst += 2;
+    }
+    if (count & 1)
+        *dst = 0.f;
+#else
+    std::memset(dst, 0, sizeof(float) * count);
+#endif
+}
+
+template <bool Moving>
+void applyLevel(float* dstL, float* dstR, uint32_t count, Ramp& level)
+{
     // Linear through a normal note. A resonant peak eases into a ceiling near full scale.
     auto soften = [](float x) {
         const float ax = std::fabs(x);
@@ -744,85 +1094,189 @@ void Synth::render(float* left, float* right, uint32_t frames, uint32_t time, co
         const float y = 0.5f + over / (1.f + over * 1.5f);
         return x < 0.f ? -y : y;
     };
-    auto pull = [](Ramp& ramp, bool step) { return step ? ramp.next() : ramp.value(); };
-    // Same ramp order as a per-sample step, so a moving knob advances once per frame either way.
-    auto stepRamps = [&]() {
-        cutoff_.next();
-        resonance_.next();
-        mix1_.next();
-        mix2_.next();
-        sub_.next();
-        noise_.next();
-        drive_.next();
-        pulse_.next();
-        detune_.next();
-        filtEnv_.next();
-        keyTrack_.next();
-        lfoPitch_.next();
-        lfoFilter_.next();
-        level_.next();
-    };
-    auto applyLevel = [&](const float* srcL, const float* srcR, float* dstL, float* dstR, uint32_t count, float g) {
-        uint32_t i = 0;
+    // The instrument is centered. Fan out the processed mono voice to both channels here.
+    const bool mono = dstL == dstR;
+    uint32_t i = 0;
 #if defined(__ARM_NEON)
-        const float32x4_t vg = vdupq_n_f32(g);
-        const float32x4_t vKnee = vdupq_n_f32(0.5f);
+    // Test a full control period with a single transfer from NEON. Only
+    // groups that cross the knee need any scalar divisions.
+    auto underKnee = [](float32x4_t peak) {
+        const float32x2_t pair = vmax_f32(vget_low_f32(peak), vget_high_f32(peak));
+        // Positive float magnitudes have the same order as their unsigned bits.
+        return vget_lane_u32(vreinterpret_u32_f32(vpmax_f32(pair, pair)), 0) <= 0x3f000000u;
+    };
+    auto write4 = [&](uint32_t at, float32x4_t x) {
+        vst1q_f32(dstL + at, x);
+        // The mono fallback aliases the same sample, as in the 16-frame loop.
+        vst1q_f32(dstR + at, x);
+    };
+    auto shape4 = [&](uint32_t at, float32x4_t x) {
+        if (__builtin_expect(underKnee(vabsq_f32(x)), 1))
+            write4(at, x);
+        else
+        {
+            // Limit magnitudes, then copy all four signs in one operation.
+            // Quiet lanes keep their exact bits and avoid scalar division.
+            alignas(16) float group[4];
+            vst1q_f32(group, vabsq_f32(x));
+            for (auto& value : group)
+            {
+                if (value > .5f)
+                {
+                    const float over = value - .5f;
+                    value = .5f + over / (1.f + over * 1.5f);
+                }
+            }
+            write4(at, vbslq_f32(vdupq_n_u32(0x80000000u), x, vld1q_f32(group)));
+        }
+    };
+    if constexpr (Moving)
+    {
         for (; i + 4 <= count; i += 4)
         {
-            const float32x4_t xL = vmulq_f32(vld1q_f32(srcL + i), vg);
-            const float32x4_t xR = mono ? xL : vmulq_f32(vld1q_f32(srcR + i), vg);
-            const float32x4_t peak = mono ? vabsq_f32(xL) : vmaxq_f32(vabsq_f32(xL), vabsq_f32(xR));
-            uint32x4_t over;
+            alignas(16) float gains[4];
+            level.next4(gains);
+            shape4(i, vmulq_f32(vld1q_f32(dstL + i), vld1q_f32(gains)));
+        }
+    }
+    else
+    {
+        const auto vg = vdupq_n_f32(level.value());
 #if defined(__arm__) && ! defined(__aarch64__)
-            // Inline vcgt.f32 so GCC 11 softfp does not scalarize the compare through the stack.
-            asm("vcgt.f32 %q0, %q1, %q2" : "=w"(over) : "w"(peak), "w"(vKnee));
-#else
-            over = vcgtq_f32(peak, vKnee);
-#endif
-            const uint32x2_t folded = vorr_u32(vget_low_u32(over), vget_high_u32(over));
-            if (__builtin_expect((vget_lane_u32(folded, 0) | vget_lane_u32(folded, 1)) == 0, 1))
-            {
-                vst1q_f32(dstL + i, xL);
-                if (! mono)
-                    vst1q_f32(dstR + i, xR);
-                continue;
-            }
-            for (uint32_t j = 0; j < 4; ++j)
-            {
-                dstL[i + j] = soften(srcL[i + j] * g);
-                if (! mono)
-                    dstR[i + j] = soften(srcR[i + j] * g);
-            }
-        }
-#endif
-        for (; i < count; ++i)
+        // Stream whole periods while the signal is in the linear region.
+        // On a hot period stop before either store and shape the four
+        // already scaled groups. Inputs can be only float aligned.
+        while (i + 16 <= count)
         {
-            dstL[i] = soften(srcL[i] * g);
-            if (! mono)
-                dstR[i] = soften(srcR[i] * g);
+            float* left = dstL + i;
+            float* right = dstR + i;
+            uint32_t groups = (count - i) / 16;
+            uint32_t peak;
+            register float32x4_t a asm("q0"), b asm("q1"), c asm("q2"), d asm("q3");
+            asm volatile("1: vldmia %[l], {d0-d7}\n\t"
+                         "vmul.f32 q0, q0, %q[g]\n\t"
+                         "vmul.f32 q1, q1, %q[g]\n\t"
+                         "vmul.f32 q2, q2, %q[g]\n\t"
+                         "vmul.f32 q3, q3, %q[g]\n\t"
+                         "vabs.f32 q8, q0\n\t"
+                         "vabs.f32 q9, q1\n\t"
+                         "vabs.f32 q10, q2\n\t"
+                         "vabs.f32 q11, q3\n\t"
+                         "vmax.f32 q8, q8, q9\n\t"
+                         "vmax.f32 q10, q10, q11\n\t"
+                         "vmax.f32 q8, q8, q10\n\t"
+                         "vmax.f32 d16, d16, d17\n\t"
+                         "vpmax.f32 d16, d16, d16\n\t"
+                         "vmov.32 %[peak], d16[0]\n\t"
+                         "cmp %[peak], #0x3f000000\n\t"
+                         "bhi 2f\n\t"
+                         "vstmia %[l]!, {d0-d7}\n\t"
+                         "subs %[groups], %[groups], #1\n\t"
+                         "vstmia %[r]!, {d0-d7}\n\t"
+                         "bne 1b\n\t"
+                         "2:"
+                         : [l] "+&r"(left), [r] "+&r"(right), [groups] "+&r"(groups), [peak] "=&r"(peak),
+                           "=&w"(a), "=&w"(b), "=&w"(c), "=&w"(d)
+                         : [g] "w"(vg)
+                         : "q8", "q9", "q10", "q11", "cc", "memory");
+            i = static_cast<uint32_t>(left - dstL);
+            if (! groups)
+                break;
+            shape4(i, a);
+            shape4(i + 4, b);
+            shape4(i + 8, c);
+            shape4(i + 12, d);
+            i += 16;
         }
-    };
-    auto fill = [&](Frame& f, bool step) {
-        f.cutoffHz = cutoffHz(pull(cutoff_, step));
-        f.resonance = pull(resonance_, step);
-        f.mix1 = pull(mix1_, step) * kSourceScale;
-        f.mix2 = pull(mix2_, step) * kSourceScale;
-        f.mixSub = pull(sub_, step) * kSourceScale;
-        f.mixNoise = pull(noise_, step) * kSourceScale;
-        f.driveGain = pull(drive_, step);
-        f.pw = 0.05f + 0.9f * pull(pulse_, step);
-        f.detune = pull(detune_, step);
-        f.filtEnv = pull(filtEnv_, step);
-        f.keyTrack = pull(keyTrack_, step);
+#else
+        for (; i + 16 <= count; i += 16)
+        {
+            const float32x4_t a = vmulq_f32(vld1q_f32(dstL + i), vg);
+            const float32x4_t b = vmulq_f32(vld1q_f32(dstL + i + 4), vg);
+            const float32x4_t c = vmulq_f32(vld1q_f32(dstL + i + 8), vg);
+            const float32x4_t d = vmulq_f32(vld1q_f32(dstL + i + 12), vg);
+            const auto ab = vmaxq_f32(vabsq_f32(a), vabsq_f32(b));
+            const auto cd = vmaxq_f32(vabsq_f32(c), vabsq_f32(d));
+            if (__builtin_expect(underKnee(vmaxq_f32(ab, cd)), 1))
+            {
+                write4(i, a);
+                write4(i + 4, b);
+                write4(i + 8, c);
+                write4(i + 12, d);
+            }
+            else
+            {
+                shape4(i, a);
+                shape4(i + 4, b);
+                shape4(i + 8, c);
+                shape4(i + 12, d);
+            }
+        }
+#endif
+        for (; i + 4 <= count; i += 4)
+            shape4(i, vmulq_f32(vld1q_f32(dstL + i), vg));
+    }
+#endif
+    for (; i < count; ++i)
+    {
+        dstL[i] = soften(dstL[i] * (Moving ? level.next() : level.value()));
+        if (! mono)
+            dstR[i] = dstL[i];
+    }
+}
+} // namespace
+
+// A short smoothstep from the last output to the incoming note. The blend
+// ends at the dry signal with zero slope and never needs a second voice.
+void Synth::blendNotes(float* left, float* right, uint32_t n)
+{
+    const uint32_t count = std::min(n, blendLeft_);
+    uint32_t i = 0;
+#if defined(__arm__) && ! defined(__aarch64__)
+    const auto from = vdupq_n_f32(blendFrom_);
+    const auto step = vdupq_n_f32(blendStep_);
+    const uint32x4_t lane = {1, 2, 3, 4};
+    auto remaining = vsubq_u32(vdupq_n_u32(blendLeft_), lane);
+    for (; i + 4 <= count; i += 4)
+    {
+        const auto t = vmulq_f32(vcvtq_f32_u32(remaining), step);
+        const auto weight = vmulq_f32(vmulq_f32(t, t), vmlsq_n_f32(vdupq_n_f32(3.f), t, 2.f));
+        const auto x = vld1q_f32(left + i);
+        const auto y = vmlaq_f32(x, vsubq_f32(from, x), weight);
+        vst1q_f32(left + i, y);
+        vst1q_f32(right + i, y);
+        remaining = vsubq_u32(remaining, vdupq_n_u32(4));
+    }
+#endif
+    for (; i < count; ++i)
+    {
+        const float t = static_cast<float>(blendLeft_ - i - 1) * blendStep_;
+        const float weight = (t * t) * (3.f - 2.f * t);
+        const float y = left[i] + (blendFrom_ - left[i]) * weight;
+        left[i] = right[i] = y;
+    }
+    blendLeft_ -= count;
+}
+
+void Synth::render(float* left, float* right, uint32_t frames, uint32_t time, const clap_output_events_t* out)
+{
+    const bool mono = left == right;
+    auto fill = [&](Frame& f, bool tunes) {
+        const float knob = cutoff_.value();
+        f.cutoffHz = tunes ? cutoffHz(knob) : cutoffHz_;
+        f.resonance = resonance_.value();
+        f.detune = detune_.value();
+        f.filtEnv = filtEnv_.value();
+        f.keyTrack = keyTrack_.value();
         f.lfoInc = lfoInc_;
-        f.lfoPitch = pull(lfoPitch_, step);
-        f.lfoFilter = pull(lfoFilter_, step);
+        f.lfoPitch = lfoPitch_.value();
+        f.lfoFilter = lfoFilter_.value();
         f.attackStep = attackStep_;
         f.decayStep = decayStep_;
         f.sustain = sustain_;
         f.glideCoeff = glideCoeff_;
         f.bend = channelBend_;
-        f.pressure = channelPressure_;
+        f.pressure = channelPressure_ + velocityOffset_;
         f.mLp = mode_ == 0 ? 1.f : 0.f;
         f.mBp = mode_ == 1 ? 1.f : 0.f;
         f.mHp = mode_ == 2 ? 1.f : 0.f;
@@ -830,71 +1284,119 @@ void Synth::render(float* left, float* right, uint32_t frames, uint32_t time, co
         f.wave1 = wave1_;
         f.wave2 = wave2_;
     };
-    while (frames > 0)
+    if (! frames)
+        return;
+    if (voice_.stage == kEnvOff)
     {
-        const uint32_t n = std::min(frames, kMaxFrames);
-        EndEvent ends[4];
-        uint32_t endCount = 0;
-        if (voice_.stage == kEnvOff)
+        // Silent notes must still walk any pending controls.
+        if (! rampsSettled())
         {
-            // A silent voice still has to walk a moving knob, or the next note hears the ramp half-finished.
-            if (! rampsSettled())
-            {
-                for (uint32_t i = 0; i < n; ++i)
-                    stepRamps();
-            }
-            std::memset(left, 0, sizeof(float) * n);
-            if (! mono)
-                std::memset(right, 0, sizeof(float) * n);
+            advanceControls(frames);
+            sources_.advance(frames);
+            level_.advance(frames);
         }
-        else if (rampsSettled())
+#if defined(__ARM_NEON) && defined(__arm__) && ! defined(__aarch64__)
+        // A sleeping host can still send full silent blocks. Clear the two
+        // outputs together in 16-frame groups using the same zero registers.
+        if (frames == 64)
         {
-            Frame in;
-            fill(in, false);
-            const float g = level_.value();
-            alignas(32) float L[kMaxFrames];
-            alignas(32) float R[kMaxFrames];
-            std::memset(L, 0, sizeof(float) * n);
-            std::memset(R, 0, sizeof(float) * n);
-            renderVoice(nativeKernel(), voice_, sounding_, true, &in, n, static_cast<float>(sampleRate_), L, R, ends,
-                        &endCount, 0);
-            applyLevel(L, R, left, right, n, g);
+            asm volatile("veor q0, q0, q0\n\t"
+                         "veor q1, q1, q1\n\t"
+                         "veor q2, q2, q2\n\t"
+                         "veor q3, q3, q3\n\t"
+                         ".rept 4\n\t"
+                         "vstmia %0!, {d0-d7}\n\t"
+                         "vstmia %1!, {d0-d7}\n\t"
+                         ".endr"
+                         : "+&r"(left), "+&r"(right) : : "q0", "q1", "q2", "q3", "memory");
         }
         else
+#endif
         {
-            Frame in[kMaxFrames];
-            float level[kMaxFrames];
-            alignas(32) float L[kMaxFrames];
-            alignas(32) float R[kMaxFrames];
-            for (uint32_t i = 0; i < n; ++i)
+            clearAudio(left, frames);
+            if (! mono)
+                clearAudio(right, frames);
+        }
+        previous_ = 0.f;
+        return;
+    }
+
+    // The voice may need several tuning spans between events. Level and
+    // note blending run once across the entire span in sample order.
+    float* const start = left;
+    uint32_t offset = 0, soundingFrames = frames;
+    while (offset < frames)
+    {
+        uint32_t n = std::min(frames - offset, kMaxFrames);
+        EndEvent ends[1];
+        uint32_t endCount = 0;
+        // An unchanged patch with settled voice controls needs no ramp
+        // scan or frame assembly. The output level can still be moving.
+        if (prepared_.valid)
+            renderPrepared(voice_, sounding_, prepared_, n, static_cast<float>(sampleRate_), left, ends, &endCount);
+        else
+        {
+            const bool settled = ! rampsMoving_ || voiceRampsSettled();
+            // Pitch and filter controls are sampled only on voice ticks. Render a partial
+            // period up to the next tick or a full period starting at the current tick.
+            const bool tick = voice_.until == kSnap || voice_.until == 0;
+            if (! settled)
             {
-                fill(in[i], true);
-                level[i] = level_.next();
-                L[i] = 0.f;
-                R[i] = 0.f;
+                n = std::min(n, tick ? kControlFrames : voice_.until);
+                if (tick)
+                    advanceControls(1);
             }
-            renderVoice(nativeKernel(), voice_, sounding_, true, in, n, static_cast<float>(sampleRate_), L, R, ends,
-                        &endCount, 1);
-            for (uint32_t i = 0; i < n; ++i)
+            Frame& in = prepared_.frame;
+            fill(in, settled || tick);
+            sources_.read(in);
+            if (! settled)
+                advanceControls(n - (tick ? 1u : 0u));
+            // Use the host's left buffer as mono scratch. Each output group is loaded before either write.
+            if (settled || sources_.settled())
             {
-                const float g = level[i];
-                if (mono)
-                    left[i] = soften(L[i] * g);
-                else
+                renderPrepared(voice_, sounding_, prepared_, n, static_cast<float>(sampleRate_), left, ends, &endCount);
+                prepared_.valid = settled;
+            }
+            else
+            {
+                const uint32_t rendered = renderSources(voice_, sounding_, in, sources_, n,
+                                                        static_cast<float>(sampleRate_), left);
+                if (voice_.stage == kEnvOff)
                 {
-                    left[i] = soften(L[i] * g);
-                    right[i] = soften(R[i] * g);
+                    soundingFrames = offset + rendered;
+                    endVoice(sounding_, time + rendered - 1, out);
                 }
             }
         }
-        for (uint32_t e = 0; e < endCount; ++e)
-            endVoice(sounding_, time + ends[e].frame, out);
-        left += n;
-        if (! mono)
-            right += n;
+        if (endCount)
+        {
+            endVoice(sounding_, time + ends[0].frame, out);
+            const uint32_t written = ends[0].frame + 1;
+            soundingFrames = offset + written;
+            clearAudio(left + written, n - written);
+        }
+        offset += n;
         time += n;
-        frames -= n;
+        left += n;
+        if (voice_.stage == kEnvOff && offset < frames)
+        {
+            advanceControls(frames - offset);
+            sources_.advance(frames - offset);
+            clearAudio(left, frames - offset);
+            break;
+        }
     }
+    if (level_.settled())
+        applyLevel<false>(start, right, frames, level_);
+    else
+        applyLevel<true>(start, right, frames, level_);
+    if (blendLeft_)
+    {
+        blendNotes(start, right, soundingFrames);
+        if (voice_.stage == kEnvOff)
+            blendLeft_ = 0;
+    }
+    previous_ = start[frames - 1];
 }
 
 namespace

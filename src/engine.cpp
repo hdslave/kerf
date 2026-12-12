@@ -51,14 +51,19 @@ constexpr uint32_t modInv32(uint32_t a)
 constexpr uint32_t kLcgAInv = modInv32(kLcgA);
 static_assert(kLcgA * kLcgAInv == 1u, "kLcgAInv must be modular inverse of kLcgA mod 2^32");
 
-// Shared single 32-byte L1D line of inner-loop NEON constants across all AArch32 voice kernels.
-// Layout puts dLcg, dWarm, dK in kLoopC[0..5] so squareSustainSettled loads all three in one `vld1.32 {d2-d4}`.
-alignas(32) constexpr uint32_t kLoopC[8] = {
+// The first six words of each row hold dLcg, dWarm and dK for one `vld1.32 {d2-d4}`.
+// Only the clamp pair changes with the curve. Each settled mode occupies one cache line.
+alignas(32) constexpr uint32_t kLoopC[2][8] = {{
     kLcgA4, kLcgC4,
     0xbfd33333u, 0x3fd33333u, // -1.65f, +1.65f
+    0x3f4ccccdu, 0x3e4ccccdu,
+    0x3f3851ecu, 0x00000000u,
+}, {
+    kLcgA4, kLcgC4,
+    0xbfae147bu, 0x3fae147bu, // -1.36f, +1.36f
     0x3f4ccccdu, 0x3e4ccccdu, // 0.8f, 0.2f
     0x3f3851ecu, 0x00000000u, // 0.72f, 0.f
-};
+}};
 #endif
 
 #if defined(__GNUC__)
@@ -77,7 +82,6 @@ static_assert(offsetof(Voice, a1t) % 16 == 0, "a1t..kt must be one NEON register
 static_assert(offsetof(Voice, s1) % 8 == 0, "s1..s2 must be one D register");
 static_assert(offsetof(Voice, boost) % 8 == 0, "boost..boostT must be one D register");
 static_assert(offsetof(Voice, amp) % 8 == 0, "amp..fall must be one D register");
-static_assert(offsetof(Voice, gainL) % 8 == 0, "gainL..gainR must be one D register");
 
 KERF_INLINE uint32_t stepRng(uint32_t rng)
 {
@@ -143,12 +147,12 @@ KERF_INLINE void glideBoost(float& boost, float target)
 }
 
 // Soft clipper on an already pre-scaled signal (pre-gain folded into oscillator/noise gains once per block).
-KERF_INLINE float warmDriven(float x, float curve)
+KERF_INLINE float warmDriven(float x, float curve, float limit)
 {
-    if (x > 1.65f)
-        x = 1.65f;
-    else if (x < -1.65f)
-        x = -1.65f;
+    if (x > limit)
+        x = limit;
+    else if (x < -limit)
+        x = -limit;
     float cut = curve * (x * x);
     if (cut > 0.72f)
         cut = 0.72f;
@@ -315,6 +319,7 @@ KERF_INLINE float32x2_t mlaD(float32x2_t acc, float32x2_t a, float32x2_t b)
 }
 
 // Two-lane 64-bit NEON audioExp2 (one Cortex-A9 NEON beat per op), bit-identical to two scalar audioExp2() calls.
+template <bool Bounded = false>
 KERF_INLINE float32x2_t audioExp2_2(float32x2_t x)
 {
     alignas(32) static constexpr float kExpC[8] = {
@@ -328,14 +333,19 @@ KERF_INLINE float32x2_t audioExp2_2(float32x2_t x)
     const float32x2_t c45 = vget_low_f32(c47);
     const float32x2_t c67 = vget_high_f32(c47);
 
-    uint32x2_t finiteMask;
+    // Only the detune/drive pair is clamped at the parameter boundary.
+    // Pitch and filter modulation still accept arbitrary note expressions.
+    if constexpr (! Bounded)
+    {
+        uint32x2_t finiteMask;
 #if defined(__arm__) && ! defined(__aarch64__)
-    asm("vceq.f32 %P0, %P1, %P1" : "=w"(finiteMask) : "w"(x));
+        asm("vceq.f32 %P0, %P1, %P1" : "=w"(finiteMask) : "w"(x));
 #else
-    finiteMask = vceq_f32(x, x);
+        finiteMask = vceq_f32(x, x);
 #endif
-    x = vreinterpret_f32_u32(vand_u32(vreinterpret_u32_f32(x), finiteMask));
-    x = vmin_f32(vmax_f32(x, vdup_lane_f32(c67, 0)), vdup_lane_f32(c67, 1));
+        x = vreinterpret_f32_u32(vand_u32(vreinterpret_u32_f32(x), finiteMask));
+        x = vmin_f32(vmax_f32(x, vdup_lane_f32(c67, 0)), vdup_lane_f32(c67, 1));
+    }
 
     const uint32x2_t sign = vand_u32(vreinterpret_u32_f32(x), vdup_n_u32(0x80000000u));
     const float32x2_t half = vreinterpret_f32_u32(vorr_u32(sign, vreinterpret_u32_f32(vdup_n_f32(0.5f))));
@@ -351,12 +361,29 @@ KERF_INLINE float32x2_t audioExp2_2(float32x2_t x)
     p = mlaD(vdup_n_f32(1.f), y, p);
     p = mlaD(vdup_n_f32(1.f), y, p);
 
+    // p is a normal positive number near one. For bounded inputs the
+    // final product is normal too, so scaling adjusts only its exponent.
+    if constexpr (Bounded)
+        return vreinterpret_f32_s32(vadd_s32(vreinterpret_s32_f32(p), vshl_n_s32(ni, 23)));
     const int32x2_t exponent = vadd_s32(ni, vdup_n_s32(127));
     const uint32x2_t posMask = vcgt_s32(exponent, vdup_n_s32(0));
     const int32x2_t clampedExp = vmin_s32(exponent, vdup_n_s32(254));
     const uint32x2_t bits = vand_u32(posMask, vshl_n_u32(vreinterpret_u32_s32(clampedExp), 23));
     return vmul_f32(p, vreinterpret_f32_u32(bits));
 }
+
+#if defined(__arm__) && ! defined(__aarch64__)
+KERF_INLINE float32x2_t modulationExp2(float32x2_t x)
+{
+    // The normal range covers every patch. Preserve the wide conversion
+    // for extreme host expressions, infinities and NaNs.
+    const auto mag = vabs_f32(x);
+    const auto largest = vpmax_u32(vreinterpret_u32_f32(mag), vreinterpret_u32_f32(mag));
+    if (__builtin_expect(vget_lane_u32(largest, 0) > 0x42f80000u, 0)) // 124
+        return audioExp2_2(x);
+    return audioExp2_2<true>(x);
+}
+#endif
 #else
 float audioExp2(float x)
 {
@@ -412,43 +439,20 @@ float clampInc(float inc)
 }
 #endif
 
-// Values the sample and control loops read across a settled block, built once so invariant divisions/exp2 stay cold.
-// Uninitialized members avoid a 192-byte memcpy from .rodata on every coeffsFrom() call; coeffsFrom writes every field.
-struct alignas(32) SampleCoeffs
-{
-    alignas(16) float sqMix[4];
-    alignas(16) uint32_t pwVec[4];
-    alignas(8) float drivePair[2];
-    alignas(8) float capGain[2];
-    alignas(8) float mul2S[2];
-    uint32_t pwPhase;
-    float attack, decay, sustain;
-    float gain1, gain2, gainSub, biasPre;
-    float noiseDrive, curve;
-    float detuneRatio, hzBase;
-    float k, boost;
-    float lfoStep, freqToInc, hzToRad;
-    float targetSemi, baseOct, filtEnvOct, voiceGain, gainB;
-    float mLp, mBp, mHp, mNotch;
-    int wave1, wave2;
-};
 static_assert(offsetof(SampleCoeffs, sqMix) == 0 && offsetof(SampleCoeffs, pwVec) == 16 &&
                   offsetof(SampleCoeffs, drivePair) == 32 && offsetof(SampleCoeffs, capGain) == 40,
               "SampleCoeffs NEON header layout must remain contiguous");
 
-SampleCoeffs coeffsFrom(const Frame& f, const VoiceId& id, float sampleRate)
+// These are the only fields sampleVoice reads between retunes. Keep this independent
+// of the control math so a moving mix or pulse width doesn't run two exp2 curves per sample.
+KERF_INLINE float mixFrom(SampleCoeffs& c, const Frame& f)
 {
-    SampleCoeffs c;
     float pw = f.pw;
     if (pw < 0.05f)
         pw = 0.05f;
     else if (pw > 0.95f)
         pw = 0.95f;
     c.pwPhase = phaseOf(pw);
-    c.pwVec[0] = c.pwPhase;
-    c.pwVec[1] = c.pwPhase;
-    c.pwVec[2] = 0x80000000u;
-    c.pwVec[3] = 0xFFFFFFFFu;
     c.attack = f.attackStep;
     c.decay = f.decayStep;
     c.sustain = f.sustain;
@@ -459,10 +463,10 @@ SampleCoeffs coeffsFrom(const Frame& f, const VoiceId& id, float sampleRate)
     else if (drive > 1.f)
         drive = 1.f;
     const float pre = 1.15f + drive * 2.4f;
-    c.curve = 0.18f + drive * 0.55f;
+    // The smooth cubic remains monotonic up to 1.36. Interpolate only during mode changes.
+    c.curve = 0.18f + (drive * 0.55f) * (1.f - f.smooth);
+    c.limit = 1.65f - 0.29f * f.smooth;
     c.noiseDrive = (kNoiseGain * f.mixNoise) * pre;
-    c.drivePair[0] = c.noiseDrive;
-    c.drivePair[1] = c.curve;
 
     // DC-center narrow pulse widths and fold the -1 noise offset into lane 3 of sqMix (0 extra inner-loop ops).
     const float dc = (2.f * phaseUnit(c.pwPhase)) - 1.f;
@@ -475,22 +479,53 @@ SampleCoeffs coeffsFrom(const Frame& f, const VoiceId& id, float sampleRate)
     c.gain1 = (w1Gain * f.mix1) * pre;
     c.gain2 = (w2Gain * f.mix2) * pre;
     c.gainSub = (kSubGain * f.mixSub) * pre;
-    c.sqMix[0] = (kSquareGain * f.mix1) * pre;
-    c.sqMix[1] = (kSquareGain * f.mix2) * pre;
-    c.sqMix[2] = c.gainSub;
-    c.sqMix[3] = c.biasPre;
+    c.mLp = f.mLp;
+    c.mBp = f.mBp;
+    c.mHp = f.mHp;
+    c.mNotch = f.mNotch;
+    c.wave1 = f.wave1;
+    c.wave2 = f.wave2;
+    return drive;
+}
 
+// A zero multiplier links the filter to the amplitude envelope as before.
+// A one-shot stays at zero after its decay, even while the key is held.
+KERF_INLINE float filterEnvelope(Voice& v, float amp)
+{
+    if (v.filterKeep == 0.f)
+        return amp;
+    const float value = v.filterDecay;
+    const float next = value * v.filterKeep;
+    v.filterDecay = next < 1.e-6f ? 0.f : next;
+    return value;
+}
+
+// A trigger latches both values. Sample the starting offset on the first tick,
+// then decay towards the played pitch independently of glide or pitch bend.
+KERF_INLINE float applyPitchEnvelope(Voice& v, float semi)
+{
+    const float offset = v.pitchOffset;
+    if (offset == 0.f)
+        return semi;
+    const float next = offset * v.pitchKeep;
+    v.pitchOffset = std::fabs(next) < 0.0001f ? 0.f : next;
+    return semi + offset;
+}
+
+// Source automation recomputes the waveform mix in four-sample groups.
+// Build only the tuning inputs on that path, leaving the normal mix untouched.
+KERF_INLINE void tuneFrom(const Frame& f, const VoiceId& id, float sampleRate, float drive, SampleCoeffs& c)
+{
 #if defined(__ARM_NEON)
     const float32x2_t blockIn = {f.detune * (1.f / 12.f), drive * 0.9f};
-    const float32x2_t blockExp = audioExp2_2(blockIn);
-    c.detuneRatio = vget_lane_f32(blockExp, 0);
+    const float32x2_t blockExp = audioExp2_2<true>(blockIn);
+    c.mul2S[0] = vget_lane_f32(blockExp, 0) * f.osc2Ratio;
     c.hzBase = f.cutoffHz * vget_lane_f32(blockExp, 1);
 #else
-    c.detuneRatio = audioExp2(f.detune * (1.f / 12.f));
+    c.mul2S[0] = audioExp2(f.detune * (1.f / 12.f)) * f.osc2Ratio;
     c.hzBase = f.cutoffHz * audioExp2(drive * 0.9f);
 #endif
-    c.mul2S[0] = c.detuneRatio;
-    c.mul2S[1] = 0.5f;
+    c.mul2S[1] = f.subRatio;
 
     float resonance = f.resonance;
     if (resonance < 0.f)
@@ -515,17 +550,39 @@ SampleCoeffs coeffsFrom(const Frame& f, const VoiceId& id, float sampleRate)
     c.baseOct = (f.keyTrack * ((keyF - 60.f) * (1.f / 12.f))) + ((id.pressure + f.pressure) * kPressureOctaves);
     c.filtEnvOct = kFilterEnvOctaves * f.filtEnv;
     c.voiceGain = id.velocity * kVoiceTrim * kCenter;
+}
+
+void coeffsFrom(const Frame& f, const VoiceId& id, float sampleRate, SampleCoeffs& c)
+{
+    const float drive = mixFrom(c, f);
+    c.pwVec[0] = c.pwPhase;
+    c.pwVec[1] = c.pwPhase;
+    c.pwVec[2] = 0x80000000u;
+    c.pwVec[3] = 0xFFFFFFFFu;
+    c.drivePair[0] = c.noiseDrive;
+    c.drivePair[1] = c.curve;
+#if defined(__arm__) && ! defined(__aarch64__)
+    c.parked = false;
+    c.loop = kLoopC[f.smooth == 1.f];
+    c.subPlus = c.gainSub + c.biasPre;
+    c.subMinus = -c.gainSub + c.biasPre;
+    // Keep signed-zero behavior identical even for silent source combinations.
+    uint32_t gainBits, biasBits;
+    std::memcpy(&gainBits, &c.gainSub, sizeof gainBits);
+    std::memcpy(&biasBits, &c.biasPre, sizeof biasBits);
+    c.skipSub = gainBits == 0 && biasBits != 0x80000000u;
+#endif
+    const float pre = 1.15f + drive * 2.4f;
+    c.sqMix[0] = (kSquareGain * f.mix1) * pre;
+    c.sqMix[1] = (kSquareGain * f.mix2) * pre;
+    c.sqMix[2] = c.gainSub;
+    c.sqMix[3] = c.biasPre;
+
+    tuneFrom(f, id, sampleRate, drive, c);
     c.gainB = c.boost * c.voiceGain;
     c.capGain[0] = 0.72f;
     c.capGain[1] = c.gainB;
 
-    c.mLp = f.mLp;
-    c.mBp = f.mBp;
-    c.mHp = f.mHp;
-    c.mNotch = f.mNotch;
-    c.wave1 = f.wave1;
-    c.wave2 = f.wave2;
-    return c;
 }
 
 #if defined(__arm__) && ! defined(__aarch64__)
@@ -544,14 +601,24 @@ KERF_NOINLINE float32x4_t retuneActive(Voice& v, const Frame& f, const SampleCoe
     v.lfoPhase = lfo;
     const float lfoTri = (4.f * __builtin_fabsf(lfo - 0.5f)) - 1.f;
 
-    const float semi = v.currentSemi + lfoTri * f.lfoPitch;
+    float semi = v.currentSemi + lfoTri * f.lfoPitch;
+    // The linked filter and an inactive pitch sweep share one cheap test.
+    // A completed independent filter still contributes zero, not the amp.
+    uint32_t pitchBits, filterBits;
+    std::memcpy(&pitchBits, &v.pitchOffset, sizeof pitchBits);
+    std::memcpy(&filterBits, &v.filterKeep, sizeof filterBits);
+    if (pitchBits | filterBits)
+    {
+        semi = applyPitchEnvelope(v, semi);
+        amp = filterEnvelope(v, amp);
+    }
     const float oct = (c.filtEnvOct * amp) + c.baseOct + (lfoTri * f.lfoFilter);
 
     register float sIn0 asm("s0") = semi * (1.f / 12.f);
     register float sIn1 asm("s1") = oct;
     register float32x2_t dExpIn asm("d0");
     asm("" : "=w"(dExpIn) : "t"(sIn0), "t"(sIn1));
-    register float32x2_t dExpOut asm("d0") = audioExp2_2(dExpIn);
+    register float32x2_t dExpOut asm("d0") = modulationExp2(dExpIn);
     register float exp0 asm("s0");
     register float exp1 asm("s1");
     asm("" : "=t"(exp0), "=t"(exp1) : "w"(dExpOut));
@@ -604,8 +671,7 @@ KERF_NOINLINE void controlVoice(Voice& v, const Frame& f, const SampleCoeffs& c)
 
 #if defined(__arm__) && ! defined(__aarch64__)
     (void)retuneActive(v, f, c, v.amp, snap);
-    v.gainL = c.voiceGain;
-    v.gainR = c.voiceGain;
+    v.gain = c.voiceGain;
 #else
     if (f.glideCoeff == 0.f)
         v.currentSemi = c.targetSemi;
@@ -618,8 +684,8 @@ KERF_NOINLINE void controlVoice(Voice& v, const Frame& f, const SampleCoeffs& c)
     v.lfoPhase = lfo;
     const float lfoTri = (4.f * __builtin_fabsf(lfo - 0.5f)) - 1.f;
 
-    const float semi = v.currentSemi + lfoTri * f.lfoPitch;
-    const float oct = (c.filtEnvOct * v.amp) + c.baseOct + (lfoTri * f.lfoFilter);
+    const float semi = applyPitchEnvelope(v, v.currentSemi + lfoTri * f.lfoPitch);
+    const float oct = (c.filtEnvOct * filterEnvelope(v, v.amp)) + c.baseOct + (lfoTri * f.lfoFilter);
 
 #if defined(__ARM_NEON)
     const float32x2_t expIn = vset_lane_f32(oct, vdup_n_f32(semi * (1.f / 12.f)), 1);
@@ -635,8 +701,8 @@ KERF_NOINLINE void controlVoice(Voice& v, const Frame& f, const SampleCoeffs& c)
     const float hz = c.hzBase * vget_lane_f32(expOut, 1);
 #else
     const float inc1 = clampInc(c.freqToInc * audioExp2(semi * (1.f / 12.f)));
-    const float inc2 = clampInc(inc1 * c.detuneRatio);
-    const float incS = clampInc(inc1 * 0.5f);
+    const float inc2 = clampInc(inc1 * c.mul2S[0]);
+    const float incS = clampInc(inc1 * c.mul2S[1]);
     v.step1 = phaseOf(inc1);
     v.step2 = phaseOf(inc2);
     v.stepSub = phaseOf(incS);
@@ -666,8 +732,7 @@ KERF_NOINLINE void controlVoice(Voice& v, const Frame& f, const SampleCoeffs& c)
         v.boost = boost;
     }
 
-    v.gainL = c.voiceGain;
-    v.gainR = c.voiceGain;
+    v.gain = c.voiceGain;
 #endif
 }
 
@@ -694,7 +759,7 @@ KERF_INLINE float oscAt(uint32_t phase, uint32_t step, uint32_t pw, float gain)
 }
 
 template <int W1, int W2, bool Lowpass>
-KERF_INLINE void emitSample(Voice& v, const SampleCoeffs& c, float& outL, float& outR)
+KERF_INLINE void emitSample(Voice& v, const SampleCoeffs& c, float& outL)
 {
     stepEnvelope(v.stage, v.amp, c.attack, c.decay, c.sustain, v.fall);
 
@@ -714,7 +779,7 @@ KERF_INLINE void emitSample(Voice& v, const SampleCoeffs& c, float& outL, float&
     v.rng = rng;
     const float nTerm = (static_cast<float>(rng >> 8) * (2.f / 16777216.f)) * c.noiseDrive;
     const float x = ((o1 + o2) + (sub + c.biasPre)) + nTerm;
-    const float driven = warmDriven(x, c.curve);
+    const float driven = warmDriven(x, c.curve, c.limit);
 
     glideVoice(v);
     glideBoost(v.boost, v.boostT);
@@ -729,8 +794,7 @@ KERF_INLINE void emitSample(Voice& v, const SampleCoeffs& c, float& outL, float&
         v.s2 = 0.f;
     }
     const float y = filtered * v.amp;
-    outL = y * (v.boost * v.gainL);
-    outR = y * (v.boost * v.gainR);
+    outL = y * (v.boost * v.gain);
 }
 
 #if defined(__ARM_NEON)
@@ -770,25 +834,27 @@ KERF_NOINLINE float32x4_t squareEdge4(uint32x4_t phaseV, const Voice& v, const S
 #endif
 
 #if defined(__arm__) && ! defined(__aarch64__)
-// A settled-sustain block whose retune inputs cannot move: no glide, and an LFO that is either frozen
+// A settled-sustain block whose retune inputs cannot move: no glide or independent envelope, and an LFO that is either frozen
 // (lfoStep == 0) or disconnected (both amounts exactly +0.0f, so its triangle always scales to signed zero and
 // vanishes in the following add). +0.0f is the only zero with all bits clear; a -0.0f amount conservatively takes
 // the dynamic path. The test is bitwise so the dispatch costs loads and integer ops, no floating compares.
-KERF_INLINE bool staticTuneBlock(const Frame& frame, const SampleCoeffs& c)
+KERF_INLINE bool staticTuneBlock(const Voice& v, const Frame& frame, const SampleCoeffs& c)
 {
-    uint32_t glide, step, pitch, filt;
+    uint32_t glide, step, pitch, filt, offset, decay;
+    std::memcpy(&decay, &v.filterDecay, sizeof decay);
+    std::memcpy(&offset, &v.pitchOffset, sizeof offset);
     std::memcpy(&glide, &frame.glideCoeff, sizeof glide);
     std::memcpy(&step, &c.lfoStep, sizeof step);
     std::memcpy(&pitch, &frame.lfoPitch, sizeof pitch);
     std::memcpy(&filt, &frame.lfoFilter, sizeof filt);
-    return glide == 0 && (step == 0 || (pitch == 0 && filt == 0));
+    return (glide | offset | decay) == 0 && (step == 0 || (pitch == 0 && filt == 0));
 }
 
 // Dedicated hot-path kernel for settled Sustain (amp == sustain, boost == c.boost): fused Stage A+B+C quiet loop
 // keeps all constants and state register-resident with zero inner-loop spills, exiting to C++ only on rare BLEP edges.
 template <bool StaticTune>
 KERF_NOINLINE uint32_t squareSustainSettledInner(Voice& v, const Frame& frame, const SampleCoeffs& c, float* left,
-                                                 float* right, uint32_t index, uint32_t count)
+                                                 uint32_t index, uint32_t count)
 {
     uint32x4_t phaseV = vld1q_u32(&v.phase1);
     register float32x4_t coeff asm("q4") = vld1q_f32(&v.a1);
@@ -799,9 +865,6 @@ KERF_NOINLINE uint32_t squareSustainSettledInner(Voice& v, const Frame& frame, c
     uint32_t until = v.until;
     uint32_t leftFrames = count;
     float* lp = left + index;
-    float* rp = right + index;
-    // First-retune flag for the static version (unused when every retune runs).
-    [[maybe_unused]] bool retuned = false;
 
     while (leftFrames != 0)
     {
@@ -809,19 +872,23 @@ KERF_NOINLINE uint32_t squareSustainSettledInner(Voice& v, const Frame& frame, c
         {
             if constexpr (StaticTune)
             {
-                // The first retune of the call always runs: it syncs steps and targets to this block's
-                // coefficients (bend, pressure and tempo can move them between calls). Later ones would
-                // rewrite identical values (amp is pinned to sustain, pitch and filter inputs are frozen),
-                // so only the countdown and the free-running LFO phase still advance: the phase matters
-                // when a later block reconnects the LFO amounts. kSnap implies the first retune (until
-                // never becomes kSnap mid-call: it only counts down from <= 16 without underflow, and
-                // neither the edge helpers nor retuneActive touch v.until), so it always takes the real path.
-                if (retuned)
+                // Only the same prepared patch and a previously synchronized
+                // sustain can reuse the targets. Keep advancing the LFO so
+                // reconnecting modulation always sees the right phase.
+                if (c.parked)
                 {
-                    until = kControlFrames;
-                    float lfo = v.lfoPhase + c.lfoStep;
-                    if (lfo >= 1.f)
-                        lfo -= 1.f;
+                    // Group stationary periods into one run. The LFO still
+                    // takes one rounded step per tick, including a partial
+                    // last period. Its countdown is restored on exit.
+                    until = 0;
+                    float lfo = v.lfoPhase;
+                    do
+                    {
+                        lfo += c.lfoStep;
+                        if (lfo >= 1.f)
+                            lfo -= 1.f;
+                        until += kControlFrames;
+                    } while (until < leftFrames);
                     v.lfoPhase = lfo;
                 }
                 else
@@ -829,7 +896,7 @@ KERF_NOINLINE uint32_t squareSustainSettledInner(Voice& v, const Frame& frame, c
                     const bool wasSnap = until == kSnap;
                     target = retuneActive(v, frame, c, c.sustain, wasSnap);
                     until = kControlFrames;
-                    retuned = true;
+                    c.parked = true;
                     if (wasSnap)
                         coeff = target;
                 }
@@ -849,7 +916,7 @@ KERF_NOINLINE uint32_t squareSustainSettledInner(Voice& v, const Frame& frame, c
         {
             const uint32_t vecCount = remain & ~3u;
             uint32_t rem = vecCount;
-            const uint32_t* const kc = kLoopC;
+            const uint32_t* const kc = c.loop;
 
 #define KERF_LP_SETTLED_Q(inS, outS)                     \
     "vmul.f32 q4, q4, d4[0]\n\t"                         \
@@ -878,9 +945,8 @@ KERF_NOINLINE uint32_t squareSustainSettledInner(Voice& v, const Frame& frame, c
                              "1:\n\t"
                              "vadd.i32 q0, %q[ph], q10\n\t"
                              "vsub.i32 q7, q0, q12\n\t"
-                             "vcgt.u32 q15, q11, q0\n\t"
-                             "vcgt.u32 q7, q11, q7\n\t"
-                             "vorr     q15, q15, q7\n\t"
+                             "vmin.u32 q7, q0, q7\n\t"
+                             "vcgt.u32 q15, q11, q7\n\t"
                              "vorr     d7, d30, d31\n\t"
                              "vmov     %[t0], %[t1], d7\n\t"
                              "orrs     %[t0], %[t0], %[t1]\n\t"
@@ -911,17 +977,14 @@ KERF_NOINLINE uint32_t squareSustainSettledInner(Voice& v, const Frame& frame, c
                              KERF_LP_SETTLED_Q("s21", "s29")
                              KERF_LP_SETTLED_Q("s22", "s30")
                              KERF_LP_SETTLED_Q("s23", "s31")
-                             "vld1.32  {d0-d1}, [%[lp]]\n\t"
+                             "veor q0, q0, q0\n\t"
                              "vmla.f32 q0, q7, d6[1]\n\t"
                              "vst1.32  {d0-d1}, [%[lp]]!\n\t"
-                             "vld1.32  {d0-d1}, [%[rp]]\n\t"
-                             "vmla.f32 q0, q7, d6[1]\n\t"
-                             "vst1.32  {d0-d1}, [%[rp]]!\n\t"
                              "subs     %[rem], %[rem], #4\n\t"
                              "bne      1b\n\t"
                              "2:\n\t"
                              : [ph] "+w"(phaseV), [r] "+w"(qRng), [coeff] "+w"(coeff), [st] "+w"(dState),
-                               [lp] "+r"(lp), [rp] "+r"(rp), [rem] "+r"(rem), [t0] "=&r"(t0), [t1] "=&r"(t1)
+                               [lp] "+r"(lp), [rem] "+r"(rem), [t0] "=&r"(t0), [t1] "=&r"(t1)
                              : [kc] "r"(kc), [cp] "r"(c.sqMix), [vp] "r"(&v), [tgt] "w"(target), [eb] "w"(dEnvBoost)
                              : "cc", "memory", "q0", "q1", "q2", "q3", "q5", "q7", "q10", "q11", "q12", "q13", "q15");
                 if (rem == 0)
@@ -951,14 +1014,11 @@ KERF_NOINLINE uint32_t squareSustainSettledInner(Voice& v, const Frame& frame, c
                              KERF_LP_SETTLED_Q("s21", "s29")
                              KERF_LP_SETTLED_Q("s22", "s30")
                              KERF_LP_SETTLED_Q("s23", "s31")
-                             "vld1.32  {d0-d1}, [%[lp]]\n\t"
+                             "veor q0, q0, q0\n\t"
                              "vmla.f32 q0, q7, d6[1]\n\t"
                              "vst1.32  {d0-d1}, [%[lp]]!\n\t"
-                             "vld1.32  {d0-d1}, [%[rp]]\n\t"
-                             "vmla.f32 q0, q7, d6[1]\n\t"
-                             "vst1.32  {d0-d1}, [%[rp]]!\n\t"
                              : [r] "+w"(qRng), [x] "+w"(qDriven), [coeff] "+w"(coeff), [st] "+w"(dState),
-                               [lp] "+r"(lp), [rp] "+r"(rp)
+                               [lp] "+r"(lp)
                              : [kc] "r"(kc), [cd] "r"(c.drivePair), [tgt] "w"(target), [eb] "w"(dEnvBoost)
                              : "memory", "q0", "q1", "q2", "q3", "q7");
                 rem -= 4;
@@ -974,7 +1034,7 @@ KERF_NOINLINE uint32_t squareSustainSettledInner(Voice& v, const Frame& frame, c
             uint32_t rng = vgetq_lane_u32(qRng, 3);
             const uint32x4_t pwV = vld1q_u32(c.pwVec);
             const float32x4_t sqMixV = vld1q_f32(c.sqMix);
-            const float32x2_t dK = vld1_f32(reinterpret_cast<const float*>(kLoopC + 4));
+            const float32x2_t dK = vld1_f32(reinterpret_cast<const float*>(c.loop + 4));
             const uint32x4_t stepV = vld1q_u32(&v.step1);
             const uint32x4_t twoStepV = vshlq_n_u32(stepV, 1);
             const float gB = c.gainB;
@@ -985,7 +1045,7 @@ KERF_NOINLINE uint32_t squareSustainSettledInner(Voice& v, const Frame& frame, c
                 rng = stepRng(rng);
                 const uint32x4_t nextP = vaddq_u32(phaseV, stepV);
                 const uint32x4_t nextAt = vsubq_u32(nextP, pwV);
-                const uint32x4_t hitV = vorrq_u32(vcltq_u32(nextP, twoStepV), vcltq_u32(nextAt, twoStepV));
+                const uint32x4_t hitV = vcltq_u32(vminq_u32(nextP, nextAt), twoStepV);
                 const uint32x2_t hit2 = vorr_u32(vget_low_u32(hitV), vget_high_u32(hitV));
                 const uint32_t anyHit = vget_lane_u32(hit2, 0) | vget_lane_u32(hit2, 1);
 
@@ -1003,7 +1063,7 @@ KERF_NOINLINE uint32_t squareSustainSettledInner(Voice& v, const Frame& frame, c
                 phaseV = nextP;
 
                 const float nTerm = (static_cast<float>(rng >> 8) * (2.f / 16777216.f)) * c.noiseDrive;
-                const float driven = warmDriven(oscSum + nTerm, c.curve);
+                const float driven = warmDriven(oscSum + nTerm, c.curve, c.limit);
 
                 float y;
                 asm volatile("vmov s20, %[in]\n\t"
@@ -1023,8 +1083,7 @@ KERF_NOINLINE uint32_t squareSustainSettledInner(Voice& v, const Frame& frame, c
                              : [coeff] "+w"(coeff), [st] "+w"(dState), [out] "=&t"(y)
                              : [target] "w"(target), [dk] "t"(dK), [in] "t"(driven), [eb] "w"(dEnvBoost)
                              : "d10");
-                *lp++ += y * gB;
-                *rp++ += y * gB;
+                *lp++ = 0.f + y * gB;
             } while (--remain != 0);
             if (leftFrames != 0)
                 qRng = initRng4(rng);
@@ -1042,11 +1101,11 @@ KERF_NOINLINE uint32_t squareSustainSettledInner(Voice& v, const Frame& frame, c
 }
 
 KERF_INLINE uint32_t squareSustainSettled(Voice& v, const Frame& frame, const SampleCoeffs& c, float* left,
-                                          float* right, uint32_t index, uint32_t count)
+                                          uint32_t index, uint32_t count)
 {
-    if (staticTuneBlock(frame, c))
-        return squareSustainSettledInner<true>(v, frame, c, left, right, index, count);
-    return squareSustainSettledInner<false>(v, frame, c, left, right, index, count);
+    if (staticTuneBlock(v, frame, c))
+        return squareSustainSettledInner<true>(v, frame, c, left, index, count);
+    return squareSustainSettledInner<false>(v, frame, c, left, index, count);
 }
 #endif
 
@@ -1054,11 +1113,12 @@ KERF_INLINE uint32_t squareSustainSettled(Voice& v, const Frame& frame, const Sa
 // callee-saved NEON state q4/d12/d13 stays live across controlVoice calls).
 template <uint32_t Expect>
 KERF_NOINLINE uint32_t squareBlock(Voice& v, const VoiceId& id, const Frame& frame, const SampleCoeffs& c,
-                                   float* left, float* right, uint32_t index, uint32_t count,
+                                   float* left, uint32_t index, uint32_t count,
                                    bool reportEnds, EndEvent* ends, uint32_t* endCount)
 {
     float boost = v.boost;
-    const float bt = c.boost;
+    // A ramp may settle between control ticks. Keep the previous target until the voice retunes.
+    float bt = v.boostT;
 #if defined(__arm__) && ! defined(__aarch64__)
     // Callee-saved scalar-addressable NEON registers:
     //   q4  (s16..s19) = filter coeff {a1, a2, a3, k}
@@ -1069,7 +1129,7 @@ KERF_NOINLINE uint32_t squareBlock(Voice& v, const VoiceId& id, const Frame& fra
     float32x4_t target = vld1q_f32(&v.a1t);
     register float32x2_t dState asm("d12") = vld1_f32(&v.s1);
     register float32x2_t dEnvBoost asm("d13") = {v.amp, boost};
-    float gL = v.gainL, gR = v.gainR;
+    float gL = v.gain;
     const float envKeep = Expect == kEnvAttack ? (1.f - c.attack)
                           : Expect == kEnvRelease ? (1.f - v.fall)
                                                   : (1.f - c.decay);
@@ -1090,14 +1150,11 @@ KERF_NOINLINE uint32_t squareBlock(Voice& v, const VoiceId& id, const Frame& fra
         if (until == 0 || until == kSnap)
         {
             const bool wasSnap = until == kSnap;
-            v.amp = vget_lane_f32(dEnvBoost, 0);
-            v.until = until;
-            v.stage = stage;
-            controlVoice(v, frame, c);
-            until = v.until + 1;
-            target = vld1q_f32(&v.a1t);
-            gL = v.gainL;
-            gR = v.gainR;
+            // We already own the live envelope, stage and countdown in registers.
+            target = retuneActive(v, frame, c, vget_lane_f32(dEnvBoost, 0), wasSnap);
+            bt = v.boostT;
+            until = kControlFrames;
+            gL = v.gain = c.voiceGain;
             if (wasSnap)
             {
                 coeff = target;
@@ -1112,7 +1169,7 @@ KERF_NOINLINE uint32_t squareBlock(Voice& v, const VoiceId& id, const Frame& fra
 
         // 4-sample NEON batch: dedicated settled-Sustain loop avoids branch/register pressure from moving env/boost,
         // keeping every Q/D operand live in registers with zero stack spills inside the inner loop.
-        if (remain >= 4 && (boost == bt || gL == gR) && v.step1 < 0x33333333u && v.step2 < 0x33333333u &&
+        if (remain >= 4 && v.step1 < 0x33333333u && v.step2 < 0x33333333u &&
             v.stepSub < 0x33333333u)
         {
             const uint32x4_t pwV = vld1q_u32(c.pwVec);
@@ -1120,14 +1177,13 @@ KERF_NOINLINE uint32_t squareBlock(Voice& v, const VoiceId& id, const Frame& fra
             const uint32x4_t stepV = vld1q_u32(&v.step1);
             const uint32x4_t step4V = vshlq_n_u32(stepV, 2);
             const uint32x4_t fiveStepV = vaddq_u32(step4V, stepV);
-            const uint32x2_t dLcg = vld1_u32(kLoopC);
-            const float32x2_t dWarm = vld1_f32(reinterpret_cast<const float*>(kLoopC + 2));
-            const float32x2_t dK = vld1_f32(reinterpret_cast<const float*>(kLoopC + 4));
-            const float32x2_t dCap = vld1_f32(reinterpret_cast<const float*>(kLoopC + 6));
+            const uint32x2_t dLcg = vld1_u32(c.loop);
+            const float32x2_t dWarm = vld1_f32(reinterpret_cast<const float*>(c.loop + 2));
+            const float32x2_t dK = vld1_f32(reinterpret_cast<const float*>(c.loop + 4));
+            const float32x2_t dCap = vld1_f32(reinterpret_cast<const float*>(c.loop + 6));
             const float32x2_t dDrive = vld1_f32(c.drivePair);
             uint32x4_t qRng = initRng4(rng);
             float* lp = left + index;
-            float* rp = right + index;
 
 #define KERF_STAGE_AB()                                                                                               \
     const uint32x4_t nextP4 = vaddq_u32(phaseV, step4V);                                                              \
@@ -1169,7 +1225,7 @@ KERF_NOINLINE uint32_t squareBlock(Voice& v, const VoiceId& id, const Frame& fra
 
             if (boost == bt)
             {
-                const float32x2_t dGainB = {boost * gL, boost * gR};
+                const float32x2_t dGainB = vdup_n_f32(boost * gL);
                 if (Expect == kEnvSustain && vget_lane_f32(dEnvBoost, 0) == sustain)
                 {
                     while (n + 4 <= chunkEnd)
@@ -1191,13 +1247,10 @@ KERF_NOINLINE uint32_t squareBlock(Voice& v, const VoiceId& id, const Frame& fra
                                      KERF_LP_SETTLED("s21", "s29")
                                      KERF_LP_SETTLED("s22", "s30")
                                      KERF_LP_SETTLED("s23", "s31")
-                                     "vld1.32 {d0-d1}, [%[lp]]\n\t"
+                                     "veor q0, q0, q0\n\t"
                                      "vmla.f32 q0, q7, %P[dg][0]\n\t"
                                      "vst1.32 {d0-d1}, [%[lp]]!\n\t"
-                                     "vld1.32 {d0-d1}, [%[rp]]\n\t"
-                                     "vmla.f32 q0, q7, %P[dg][1]\n\t"
-                                     "vst1.32 {d0-d1}, [%[rp]]!\n\t"
-                                     : [coeff] "+w"(coeff), [st] "+w"(dState), [lp] "+r"(lp), [rp] "+r"(rp)
+                                     : [coeff] "+w"(coeff), [st] "+w"(dState), [lp] "+r"(lp)
                                      : [in] "w"(qDriven), [tgt] "w"(target), [dk] "t"(dK), [eb] "w"(dEnvBoost),
                                        [dg] "t"(dGainB)
                                      : "q0", "q7", "memory");
@@ -1250,14 +1303,10 @@ KERF_NOINLINE uint32_t squareBlock(Voice& v, const VoiceId& id, const Frame& fra
                                          KERF_LP_REL("s21", "s29")
                                          KERF_LP_REL("s22", "s30")
                                          KERF_LP_REL("s23", "s31")
-                                         "vld1.32 {d0-d1}, [%[lp]]\n\t"
+                                         "veor q0, q0, q0\n\t"
                                          "vmla.f32 q0, q7, %P[dg][0]\n\t"
                                          "vst1.32 {d0-d1}, [%[lp]]!\n\t"
-                                         "vld1.32 {d0-d1}, [%[rp]]\n\t"
-                                         "vmla.f32 q0, q7, %P[dg][1]\n\t"
-                                         "vst1.32 {d0-d1}, [%[rp]]!\n\t"
-                                         : [coeff] "+w"(coeff), [st] "+w"(dState), [eb] "+w"(dEnvBoost), [lp] "+r"(lp),
-                                           [rp] "+r"(rp)
+                                         : [coeff] "+w"(coeff), [st] "+w"(dState), [eb] "+w"(dEnvBoost), [lp] "+r"(lp)
                                          : [in] "w"(qDriven), [tgt] "w"(target), [dk] "t"(dK), [ek] "t"(envKeep),
                                            [dg] "t"(dGainB)
                                          : "q0", "q7", "memory");
@@ -1283,14 +1332,10 @@ KERF_NOINLINE uint32_t squareBlock(Voice& v, const VoiceId& id, const Frame& fra
                                          KERF_LP_ENV("s21", "s29")
                                          KERF_LP_ENV("s22", "s30")
                                          KERF_LP_ENV("s23", "s31")
-                                         "vld1.32 {d0-d1}, [%[lp]]\n\t"
+                                         "veor q0, q0, q0\n\t"
                                          "vmla.f32 q0, q7, %P[dg][0]\n\t"
                                          "vst1.32 {d0-d1}, [%[lp]]!\n\t"
-                                         "vld1.32 {d0-d1}, [%[rp]]\n\t"
-                                         "vmla.f32 q0, q7, %P[dg][1]\n\t"
-                                         "vst1.32 {d0-d1}, [%[rp]]!\n\t"
-                                         : [coeff] "+w"(coeff), [st] "+w"(dState), [eb] "+w"(dEnvBoost), [lp] "+r"(lp),
-                                           [rp] "+r"(rp)
+                                         : [coeff] "+w"(coeff), [st] "+w"(dState), [eb] "+w"(dEnvBoost), [lp] "+r"(lp)
                                          : [in] "w"(qDriven), [tgt] "w"(target), [dk] "t"(dK), [ek] "t"(envKeep),
                                            [ea] "t"(envAdd), [dg] "t"(dGainB)
                                          : "q0", "q7", "memory");
@@ -1357,14 +1402,11 @@ KERF_NOINLINE uint32_t squareBlock(Voice& v, const VoiceId& id, const Frame& fra
                                  KERF_LP_BOOST("s22", "s30")
                                  KERF_LP_BOOST("s23", "s31")
                                  "vmul.f32 q7, q7, q5\n\t"
-                                 "vld1.32 {d0-d1}, [%[lp]]\n\t"
+                                 "veor q0, q0, q0\n\t"
                                  "vadd.f32 q0, q0, q7\n\t"
                                  "vst1.32 {d0-d1}, [%[lp]]!\n\t"
-                                 "vld1.32 {d0-d1}, [%[rp]]\n\t"
-                                 "vadd.f32 q0, q0, q7\n\t"
-                                 "vst1.32 {d0-d1}, [%[rp]]!\n\t"
                                  : [coeff] "+w"(coeff), [st] "+w"(dState), [eb] "+w"(dEnvBoost), [in] "+w"(qDriven),
-                                   [lp] "+r"(lp), [rp] "+r"(rp)
+                                   [lp] "+r"(lp)
                                  : [tgt] "w"(target), [dk] "t"(dK), [ebk] "w"(dBoostKeep), [eba] "w"(dBoostAdd),
                                    [gl] "t"(gL)
                                  : "q0", "q7", "memory");
@@ -1432,7 +1474,7 @@ KERF_NOINLINE uint32_t squareBlock(Voice& v, const VoiceId& id, const Frame& fra
 
                 const uint32x4_t nextP = vaddq_u32(phaseV, stepV);
                 const uint32x4_t nextAt = vsubq_u32(nextP, pwV);
-                const uint32x4_t hitV = vorrq_u32(vcltq_u32(nextP, twoStepV), vcltq_u32(nextAt, twoStepV));
+                const uint32x4_t hitV = vcltq_u32(vminq_u32(nextP, nextAt), twoStepV);
                 const uint32x2_t hit2 = vorr_u32(vget_low_u32(hitV), vget_high_u32(hitV));
                 const uint32_t anyHit = vget_lane_u32(hit2, 0) | vget_lane_u32(hit2, 1);
 
@@ -1450,7 +1492,7 @@ KERF_NOINLINE uint32_t squareBlock(Voice& v, const VoiceId& id, const Frame& fra
                 phaseV = nextP;
 
                 const float nTerm = (static_cast<float>(rng >> 8) * (2.f / 16777216.f)) * c.noiseDrive;
-                const float driven = warmDriven(oscSum + nTerm, c.curve);
+                const float driven = warmDriven(oscSum + nTerm, c.curve, c.limit);
 
                 float y;
                 asm volatile("vmov s20, %[in]\n\t"
@@ -1475,8 +1517,7 @@ KERF_NOINLINE uint32_t squareBlock(Voice& v, const VoiceId& id, const Frame& fra
                     if (stage == kEnvOff)
                         dState = vdup_n_f32(0.f);
                 }
-                left[index] += y * (boost * gL);
-                right[index] += y * (boost * gR);
+                left[index] = 0.f + y * (boost * gL);
                 if constexpr (Expect == kEnvRelease)
                 {
                     if (reportEnds && ends && endCount && before != kEnvOff && stage == kEnvOff)
@@ -1535,7 +1576,7 @@ KERF_NOINLINE uint32_t squareBlock(Voice& v, const VoiceId& id, const Frame& fra
     const float relKeep = 1.f - v.fall;
     const float noiseDrive = c.noiseDrive, curve = c.curve;
 #endif
-    float amp = v.amp, gL = v.gainL, gR = v.gainR;
+    float amp = v.amp, gL = v.gain;
     uint32_t rng = v.rng, stage = v.stage, until = v.until;
     const float sustain = c.sustain;
     (void)sustain;
@@ -1585,7 +1626,7 @@ KERF_NOINLINE uint32_t squareBlock(Voice& v, const VoiceId& id, const Frame& fra
 #if defined(__ARM_NEON)
         const uint32x4_t nextP = vaddq_u32(phaseV, stepV);
         const uint32x4_t nextAt = vsubq_u32(nextP, pwV);
-        const uint32x4_t hitV = vorrq_u32(vcltq_u32(nextP, twoStepV), vcltq_u32(nextAt, twoStepV));
+        const uint32x4_t hitV = vcltq_u32(vminq_u32(nextP, nextAt), twoStepV);
         const uint32x2_t hit2 = vorr_u32(vget_low_u32(hitV), vget_high_u32(hitV));
         const uint32_t anyHit = vget_lane_u32(hit2, 0) | vget_lane_u32(hit2, 1);
 
@@ -1603,7 +1644,7 @@ KERF_NOINLINE uint32_t squareBlock(Voice& v, const VoiceId& id, const Frame& fra
 
         glideBoost(boost, bt);
         const float nTerm = (static_cast<float>(rng >> 8) * (2.f / 16777216.f)) * noiseDrive;
-        const float driven = warmDriven(vget_lane_f32(oscSumV, 0) + nTerm, curve);
+        const float driven = warmDriven(vget_lane_f32(oscSumV, 0) + nTerm, curve, c.limit);
         coeff = glideQ(coeff, target);
         const float filtered =
             filterLow(driven, s1, s2, vgetq_lane_f32(coeff, 0), vgetq_lane_f32(coeff, 1), vgetq_lane_f32(coeff, 2));
@@ -1626,7 +1667,7 @@ KERF_NOINLINE uint32_t squareBlock(Voice& v, const VoiceId& id, const Frame& fra
 
         const float nTerm = (static_cast<float>(rng >> 8) * (2.f / 16777216.f)) * noiseDrive;
         const float x = ((osc1 + osc2) + (sub + bias)) + nTerm;
-        const float driven = warmDriven(x, curve);
+        const float driven = warmDriven(x, curve, c.limit);
         glideBoost(boost, bt);
         a1 = (a1 * kCoeffKeep) + (a1t * kCoeffStep);
         a2 = (a2 * kCoeffKeep) + (a2t * kCoeffStep);
@@ -1643,8 +1684,7 @@ KERF_NOINLINE uint32_t squareBlock(Voice& v, const VoiceId& id, const Frame& fra
         }
         const float y = filtered * amp;
 #endif
-        left[index] += y * (boost * gL);
-        right[index] += y * (boost * gR);
+        left[index] = 0.f + y * (boost * gL);
         if constexpr (Expect == kEnvRelease)
         {
             if (reportEnds && ends && endCount && before != kEnvOff && stage == kEnvOff)
@@ -1689,7 +1729,7 @@ KERF_NOINLINE uint32_t squareBlock(Voice& v, const VoiceId& id, const Frame& fra
 
 template <int W1, int W2, bool Lowpass>
 void renderTuned(Voice& voice, const VoiceId& id, bool reportEnds, const Frame& frame, const SampleCoeffs& coeff,
-                 uint32_t nframes, float* left, float* right, EndEvent* ends, uint32_t* endCount)
+                 uint32_t nframes, float* left, EndEvent* ends, uint32_t* endCount)
 {
     uint32_t i = 0;
     if constexpr (W1 == 1 && W2 == 1 && Lowpass)
@@ -1699,22 +1739,22 @@ void renderTuned(Voice& voice, const VoiceId& id, bool reportEnds, const Frame& 
         {
             uint32_t got = 0;
             if (voice.stage == kEnvAttack)
-                got = squareBlock<kEnvAttack>(voice, id, frame, coeff, left, right, i, nframes - i, reportEnds, ends,
+                got = squareBlock<kEnvAttack>(voice, id, frame, coeff, left, i, nframes - i, reportEnds, ends,
                                               endCount);
             else if (voice.stage == kEnvDecay)
-                got = squareBlock<kEnvDecay>(voice, id, frame, coeff, left, right, i, nframes - i, reportEnds, ends,
+                got = squareBlock<kEnvDecay>(voice, id, frame, coeff, left, i, nframes - i, reportEnds, ends,
                                              endCount);
             else if (voice.stage == kEnvSustain)
             {
-                if (voice.amp == coeff.sustain && voice.boost == coeff.boost && voice.gainL == coeff.voiceGain &&
-                    voice.gainR == coeff.voiceGain)
-                    got = squareSustainSettled(voice, frame, coeff, left, right, i, nframes - i);
+                if (voice.amp == coeff.sustain && voice.boost == coeff.boost && voice.boostT == coeff.boost &&
+                    voice.gain == coeff.voiceGain)
+                    got = squareSustainSettled(voice, frame, coeff, left, i, nframes - i);
                 else
-                    got = squareBlock<kEnvSustain>(voice, id, frame, coeff, left, right, i, nframes - i, reportEnds,
+                    got = squareBlock<kEnvSustain>(voice, id, frame, coeff, left, i, nframes - i, reportEnds,
                                                    ends, endCount);
             }
             else
-                got = squareBlock<kEnvRelease>(voice, id, frame, coeff, left, right, i, nframes - i, reportEnds, ends,
+                got = squareBlock<kEnvRelease>(voice, id, frame, coeff, left, i, nframes - i, reportEnds, ends,
                                                endCount);
             if (got == 0)
                 break;
@@ -1742,16 +1782,16 @@ void renderTuned(Voice& voice, const VoiceId& id, bool reportEnds, const Frame& 
             {
                 uint32_t got = 0;
                 if (voice.stage == kEnvAttack)
-                    got = squareBlock<kEnvAttack>(voice, id, frame, coeff, left, right, i, remain - n, reportEnds, ends,
+                    got = squareBlock<kEnvAttack>(voice, id, frame, coeff, left, i, remain - n, reportEnds, ends,
                                                   endCount);
                 else if (voice.stage == kEnvDecay)
-                    got = squareBlock<kEnvDecay>(voice, id, frame, coeff, left, right, i, remain - n, reportEnds, ends,
+                    got = squareBlock<kEnvDecay>(voice, id, frame, coeff, left, i, remain - n, reportEnds, ends,
                                                  endCount);
                 else if (voice.stage == kEnvSustain)
-                    got = squareBlock<kEnvSustain>(voice, id, frame, coeff, left, right, i, remain - n, reportEnds,
+                    got = squareBlock<kEnvSustain>(voice, id, frame, coeff, left, i, remain - n, reportEnds,
                                                    ends, endCount);
                 else
-                    got = squareBlock<kEnvRelease>(voice, id, frame, coeff, left, right, i, remain - n, reportEnds,
+                    got = squareBlock<kEnvRelease>(voice, id, frame, coeff, left, i, remain - n, reportEnds,
                                                    ends, endCount);
                 if (got == 0)
                     break;
@@ -1765,10 +1805,9 @@ void renderTuned(Voice& voice, const VoiceId& id, bool reportEnds, const Frame& 
             {
                 --voice.until;
                 const uint32_t before = voice.stage;
-                float l = 0.f, r = 0.f;
-                emitSample<W1, W2, Lowpass>(voice, coeff, l, r);
-                left[i] += l;
-                right[i] += r;
+                float l = 0.f;
+                emitSample<W1, W2, Lowpass>(voice, coeff, l);
+                left[i] = 0.f + l;
                 if (reportEnds && ends && endCount && before != kEnvOff && voice.stage == kEnvOff)
                 {
                     EndEvent& e = ends[(*endCount)++];
@@ -1785,7 +1824,7 @@ void renderTuned(Voice& voice, const VoiceId& id, bool reportEnds, const Frame& 
     }
 }
 
-KERF_INLINE void sampleVoice(Voice& v, const SampleCoeffs& c, float& outL, float& outR)
+KERF_INLINE void sampleVoice(Voice& v, const SampleCoeffs& c, float& outL)
 {
     stepEnvelope(v.stage, v.amp, c.attack, c.decay, c.sustain, v.fall);
 
@@ -1805,7 +1844,7 @@ KERF_INLINE void sampleVoice(Voice& v, const SampleCoeffs& c, float& outL, float
     v.rng = rng;
     const float nTerm = (static_cast<float>(rng >> 8) * (2.f / 16777216.f)) * c.noiseDrive;
     const float x = ((o1 + o2) + (sub + c.biasPre)) + nTerm;
-    const float driven = warmDriven(x, c.curve);
+    const float driven = warmDriven(x, c.curve, c.limit);
 
     glideVoice(v);
     glideBoost(v.boost, v.boostT);
@@ -1816,18 +1855,30 @@ KERF_INLINE void sampleVoice(Voice& v, const SampleCoeffs& c, float& outL, float
         v.s2 = 0.f;
     }
     const float y = filtered * v.amp;
-    outL = y * (v.boost * v.gainL);
-    outR = y * (v.boost * v.gainR);
+    outL = y * (v.boost * v.gain);
 }
 
 #if defined(__arm__) && ! defined(__aarch64__)
+// Share the cold four-sample correction loop across all filter modes.
+template <int Wave>
+KERF_NOINLINE float32x4_t waveEdge4(uint32_t phase, uint32_t step, uint32_t pw, float gain)
+{
+    alignas(16) float out[4];
+    for (float& x : out)
+    {
+        x = oscAt<Wave>(phase, step, pw, gain);
+        phase += step;
+    }
+    return vld1q_f32(out);
+}
+
 KERF_INLINE float32x4_t oscWave4(int wave, uint32_t phase, uint32_t step, uint32_t pw, float gain)
 {
     const uint32_t nextP4 = phase + (step << 2);
     const uint32_t fiveStep = step * 5u;
     if (wave == 2)
     {
-        if (__builtin_expect(nextP4 >= fiveStep && static_cast<uint32_t>(nextP4 + 0x80000000u) >= fiveStep, 1))
+        if (__builtin_expect((nextP4 & 0x7fffffffu) >= fiveStep, 1))
         {
             const uint32x4_t p4 = {phase, phase + step, phase + step * 2u, phase + step * 3u};
             const float32x4_t t = vcvtq_n_f32_u32(p4, 32);
@@ -1835,25 +1886,13 @@ KERF_INLINE float32x4_t oscWave4(int wave, uint32_t phase, uint32_t step, uint32
                 vsubq_f32(vmulq_n_f32(vabsq_f32(vsubq_f32(t, vdupq_n_f32(0.5f))), 4.f), vdupq_n_f32(1.f));
             return vmulq_n_f32(tri, gain);
         }
-        alignas(16) float out[4];
-        for (int j = 0; j < 4; ++j)
-        {
-            out[j] = trianglePhase(phase, step, gain);
-            phase += step;
-        }
-        return vld1q_f32(out);
+        return waveEdge4<2>(phase, step, pw, gain);
     }
     if (wave == 1)
     {
         if (__builtin_expect(nextP4 >= fiveStep && static_cast<uint32_t>(nextP4 - pw) >= fiveStep, 1))
             return vdupq_n_f32((nextP4 < pw ? 1.f : -1.f) * gain);
-        alignas(16) float out[4];
-        for (int j = 0; j < 4; ++j)
-        {
-            out[j] = squarePhase(phase, step, pw, gain);
-            phase += step;
-        }
-        return vld1q_f32(out);
+        return waveEdge4<1>(phase, step, pw, gain);
     }
     // Saw (wave == 0)
     if (__builtin_expect(nextP4 >= fiveStep, 1))
@@ -1862,43 +1901,61 @@ KERF_INLINE float32x4_t oscWave4(int wave, uint32_t phase, uint32_t step, uint32
         const float32x4_t t = vcvtq_n_f32_u32(p4, 32);
         return vmulq_n_f32(vsubq_f32(vaddq_f32(t, t), vdupq_n_f32(1.f)), gain);
     }
+    return waveEdge4<0>(phase, step, pw, gain);
+}
+
+// A 50% sub has two identical edge windows half a cycle apart. Folding the
+// phase removes a compare and the steady plateaus already include the bias.
+KERF_NOINLINE float32x4_t subEdge4(uint32_t phase, uint32_t step, float gain, float bias)
+{
     alignas(16) float out[4];
-    for (int j = 0; j < 4; ++j)
+    for (float& x : out)
     {
-        out[j] = sawPhase(phase, step, gain);
+        x = squarePhase(phase, step, 0x80000000u, gain) + bias;
         phase += step;
     }
     return vld1q_f32(out);
+}
+
+KERF_NOINLINE float32x4_t boostGains(Voice& v)
+{
+    alignas(16) float gain[4];
+    for (float& x : gain)
+    {
+        glideBoost(v.boost, v.boostT);
+        x = v.boost * v.gain;
+    }
+    return vld1q_f32(gain);
 }
 
 // Unified 4-sample NEON voice kernel for all Saw, Triangle, Mixed and Multimode (BP/HP/Notch) settled blocks on
 // AArch32, replacing 17 scalar template instantiations while staying bit-identical to sampleVoice.
 template <bool Lowpass, bool StaticTune>
 KERF_NOINLINE void generalBlockInner(Voice& v, const VoiceId& id, const Frame& frame, const SampleCoeffs& c,
-                                     float* left, float* right, uint32_t nframes, bool reportEnds, EndEvent* ends,
+                                     float* left, uint32_t nframes, bool reportEnds, EndEvent* ends,
                                      uint32_t* endCount)
 {
     uint32_t i = 0;
+    // Keep all lanes of the random sequence live across the voice ticks.
+    uint32x4_t qRng = initRng4(v.rng);
+    // A muted oscillator still advances phase. The clipper maps either
+    // sign of zero to +0, so the silent contribution can be omitted.
+    uint32_t second;
+    std::memcpy(&second, &c.gain2, sizeof second);
+    const bool mute2 = second == 0;
     const float32x2_t dDrive = {c.noiseDrive, c.curve};
     const float32x4_t vBias = vdupq_n_f32(c.biasPre);
     const float atkFactor = 1.f - 4.f * c.attack;
     const float decFactor = 1.f - 4.f * c.decay;
-    // Whether the last real retune of the call ran with the envelope parked at sustain (static version only).
-    // That retune synced steps, targets and gains; a later one with the amp still parked rewrites identical
-    // values, while one whose amp has since moved (attack, decay, release) must recompute.
-    [[maybe_unused]] bool parked = false;
-
     while (i < nframes && v.stage != kEnvOff)
     {
         if (v.until == 0 || v.until == kSnap)
         {
             if constexpr (StaticTune)
             {
-                // The first retune of the call always runs: it syncs steps, targets and gains to this block's
-                // coefficients. Later ones are idempotent only with the envelope parked at sustain now and at
-                // the last real retune, and frozen pitch/filter inputs; then only the countdown and the
-                // free-running LFO phase still advance.
-                if (v.stage == kEnvSustain && v.amp == c.sustain && parked)
+                // A fresh coefficient build always retunes. After that, the
+                // amp can only affect tuning through a linked filter envelope.
+                if (c.parked && (c.filtEnvOct == 0.f || (v.stage == kEnvSustain && v.amp == c.sustain)))
                 {
                     v.until = kControlFrames;
                     float lfo = v.lfoPhase + c.lfoStep;
@@ -1908,15 +1965,17 @@ KERF_NOINLINE void generalBlockInner(Voice& v, const VoiceId& id, const Frame& f
                 }
                 else
                 {
-                    controlVoice(v, frame, c);
-                    ++v.until;
-                    parked = (v.amp == c.sustain);
+                    retuneActive(v, frame, c, v.amp, v.until == kSnap);
+                    v.gain = c.voiceGain;
+                    v.until = kControlFrames;
+                    c.parked = c.filtEnvOct == 0.f || v.amp == c.sustain;
                 }
             }
             else
             {
-                controlVoice(v, frame, c);
-                ++v.until;
+                retuneActive(v, frame, c, v.amp, v.until == kSnap);
+                v.gain = c.voiceGain;
+                v.until = kControlFrames;
             }
         }
         uint32_t remain = v.until;
@@ -1924,23 +1983,22 @@ KERF_NOINLINE void generalBlockInner(Voice& v, const VoiceId& id, const Frame& f
             remain = nframes - i;
         const uint32_t chunkEnd = i + remain;
 
-        if (remain >= 4 && v.boost == v.boostT && v.step1 < 0x33333333u && v.step2 < 0x33333333u &&
+        if (remain >= 4 && v.step1 < 0x33333333u && v.step2 < 0x33333333u &&
             v.stepSub < 0x33333333u)
         {
-            const uint32x2_t dLcg = vld1_u32(kLoopC);
-            const float32x2_t dWarm = vld1_f32(reinterpret_cast<const float*>(kLoopC + 2));
-            const float32x2_t dK = vld1_f32(reinterpret_cast<const float*>(kLoopC + 4));
-            const float32x2_t dCap = vld1_f32(reinterpret_cast<const float*>(kLoopC + 6));
+            const uint32x2_t dLcg = vld1_u32(c.loop);
+            const float32x2_t dWarm = vld1_f32(reinterpret_cast<const float*>(c.loop + 2));
+            const float32x2_t dK = vld1_f32(reinterpret_cast<const float*>(c.loop + 4));
+            const float32x2_t dCap = vld1_f32(reinterpret_cast<const float*>(c.loop + 6));
             register float32x4_t coeff asm("q4") = vld1q_f32(&v.a1);
             const float32x4_t target = vld1q_f32(&v.a1t);
             register float32x2_t dState asm("d12") = vld1_f32(&v.s1);
             register float32x2_t dEnvBoost asm("d13") = {v.amp, v.boost};
-            const float32x2_t dGainB = {v.boost * v.gainL, v.boost * v.gainR};
+            const auto gain = vdupq_n_f32(v.boost * v.gain);
+            const bool movingBoost = v.boost != v.boostT;
             const float relFactor = 1.f - 4.f * v.fall;
             float* lp = left + i;
-            float* rp = right + i;
             uint32_t p1 = v.phase1, p2 = v.phase2, ps = v.phaseSub;
-            uint32x4_t qRng = initRng4(v.rng);
             const uint32_t s1 = v.step1, s2 = v.step2, ss = v.stepSub;
 
             while (i + 4 <= chunkEnd)
@@ -1979,13 +2037,21 @@ KERF_NOINLINE void generalBlockInner(Voice& v, const VoiceId& id, const Frame& f
                 }
 
                 const float32x4_t o1 = oscWave4(c.wave1, p1, s1, c.pwPhase, c.gain1);
-                const float32x4_t o2 = oscWave4(c.wave2, p2, s2, c.pwPhase, c.gain2);
-                const float32x4_t sub = oscWave4(1, ps, ss, 0x80000000u, c.gainSub);
+                const auto o2 = __builtin_expect(mute2, 0) ? vdupq_n_f32(0.f) : oscWave4(c.wave2, p2, s2, c.pwPhase, c.gain2);
+                float32x4_t subMix = vBias;
+                if (! c.skipSub)
+                {
+                    const uint32_t next = ps + (ss << 2);
+                    if (__builtin_expect((next & 0x7fffffffu) >= 5u * ss, 1))
+                        subMix = vdupq_n_f32((next >> 31) ? c.subMinus : c.subPlus);
+                    else
+                        subMix = subEdge4(ps, ss, c.gainSub, c.biasPre);
+                }
                 p1 += s1 << 2;
                 p2 += s2 << 2;
                 ps += ss << 2;
 
-                register float32x4_t qDriven asm("q5") = vaddq_f32(vaddq_f32(o1, o2), vaddq_f32(sub, vBias));
+                register float32x4_t qDriven asm("q5") = vaddq_f32(vaddq_f32(o1, o2), subMix);
 
                 asm("vmul.i32 %q[r], %q[r], %P[lcg][0]\n\t"
                     "vdup.32 q0, %P[lcg][1]\n\t"
@@ -2006,6 +2072,9 @@ KERF_NOINLINE void generalBlockInner(Voice& v, const VoiceId& id, const Frame& f
                     : [lcg] "t"(dLcg), [dr] "t"(dDrive), [w] "t"(dWarm), [cap] "t"(dCap)
                     : "q0", "q7");
 
+                // A moving resonance target changes only the post-filter gain.
+                // Latch the four values in order instead of scalarizing the oscillators.
+                const float32x4_t gains = __builtin_expect(movingBoost, 0) ? boostGains(v) : gain;
                 if constexpr (Lowpass)
                 {
                     if (ampSettled)
@@ -2026,15 +2095,12 @@ KERF_NOINLINE void generalBlockInner(Voice& v, const VoiceId& id, const Frame& f
                                      KERF_GLP_SETTLED("s21", "s29")
                                      KERF_GLP_SETTLED("s22", "s30")
                                      KERF_GLP_SETTLED("s23", "s31")
-                                     "vld1.32 {d0-d1}, [%[lp]]\n\t"
-                                     "vmla.f32 q0, q7, %P[dg][0]\n\t"
+                                     "veor q0, q0, q0\n\t"
+                                     "vmla.f32 q0, q7, %q[dg]\n\t"
                                      "vst1.32 {d0-d1}, [%[lp]]!\n\t"
-                                     "vld1.32 {d0-d1}, [%[rp]]\n\t"
-                                     "vmla.f32 q0, q7, %P[dg][1]\n\t"
-                                     "vst1.32 {d0-d1}, [%[rp]]!\n\t"
-                                     : [coeff] "+w"(coeff), [st] "+w"(dState), [lp] "+r"(lp), [rp] "+r"(rp)
+                                     : [coeff] "+w"(coeff), [st] "+w"(dState), [lp] "+r"(lp)
                                      : [in] "w"(qDriven), [tgt] "w"(target), [dk] "t"(dK), [eb] "w"(dEnvBoost),
-                                       [dg] "t"(dGainB)
+                                       [dg] "w"(gains)
                                      : "q0", "q7", "memory");
 #undef KERF_GLP_SETTLED
                     }
@@ -2058,16 +2124,12 @@ KERF_NOINLINE void generalBlockInner(Voice& v, const VoiceId& id, const Frame& f
                                      KERF_GLP_ENV("s21", "s29")
                                      KERF_GLP_ENV("s22", "s30")
                                      KERF_GLP_ENV("s23", "s31")
-                                     "vld1.32 {d0-d1}, [%[lp]]\n\t"
-                                     "vmla.f32 q0, q7, %P[dg][0]\n\t"
+                                     "veor q0, q0, q0\n\t"
+                                     "vmla.f32 q0, q7, %q[dg]\n\t"
                                      "vst1.32 {d0-d1}, [%[lp]]!\n\t"
-                                     "vld1.32 {d0-d1}, [%[rp]]\n\t"
-                                     "vmla.f32 q0, q7, %P[dg][1]\n\t"
-                                     "vst1.32 {d0-d1}, [%[rp]]!\n\t"
-                                     : [coeff] "+w"(coeff), [st] "+w"(dState), [eb] "+w"(dEnvBoost), [lp] "+r"(lp),
-                                       [rp] "+r"(rp)
+                                     : [coeff] "+w"(coeff), [st] "+w"(dState), [eb] "+w"(dEnvBoost), [lp] "+r"(lp)
                                      : [in] "w"(qDriven), [tgt] "w"(target), [dk] "t"(dK), [ek] "t"(envKeep),
-                                       [ea] "t"(envAdd), [dg] "t"(dGainB)
+                                       [ea] "t"(envAdd), [dg] "w"(gains)
                                      : "q0", "q7", "memory");
 #undef KERF_GLP_ENV
                     }
@@ -2094,16 +2156,9 @@ KERF_NOINLINE void generalBlockInner(Voice& v, const VoiceId& id, const Frame& f
                     dState = vset_lane_f32(s2f, vdup_n_f32(s1f), 1);
                     dEnvBoost = vset_lane_f32(af, dEnvBoost, 0);
                     const float32x4_t qY = vld1q_f32(yBuf);
-                    float32x4_t qL = vld1q_f32(lp);
-                    float32x4_t qR = vld1q_f32(rp);
-                    asm("vmla.f32 %q0, %q2, %P3[0]\n\t"
-                        "vmla.f32 %q1, %q2, %P3[1]"
-                        : "+w"(qL), "+w"(qR)
-                        : "w"(qY), "t"(dGainB));
+                    float32x4_t qL = vmlaq_f32(vdupq_n_f32(0.f), qY, gains);
                     vst1q_f32(lp, qL);
-                    vst1q_f32(rp, qR);
                     lp += 4;
-                    rp += 4;
                 }
 
                 i += 4;
@@ -2113,20 +2168,21 @@ KERF_NOINLINE void generalBlockInner(Voice& v, const VoiceId& id, const Frame& f
             v.phase1 = p1;
             v.phase2 = p2;
             v.phaseSub = ps;
-            v.rng = vgetq_lane_u32(qRng, 3);
             vst1q_f32(&v.a1, coeff);
             vst1_f32(&v.s1, dState);
             v.amp = vget_lane_f32(dEnvBoost, 0);
         }
 
+        if (i == chunkEnd)
+            continue;
+        v.rng = vgetq_lane_u32(qRng, 3);
         while (i < chunkEnd && v.stage != kEnvOff)
         {
             --v.until;
             const uint32_t before = v.stage;
-            float l = 0.f, r = 0.f;
-            sampleVoice(v, c, l, r);
-            left[i] += l;
-            right[i] += r;
+            float l = 0.f;
+            sampleVoice(v, c, l);
+            left[i] = 0.f + l;
             if (reportEnds && ends && endCount && before != kEnvOff && v.stage == kEnvOff)
             {
                 EndEvent& e = ends[(*endCount)++];
@@ -2139,26 +2195,224 @@ KERF_NOINLINE void generalBlockInner(Voice& v, const VoiceId& id, const Frame& f
             }
             ++i;
         }
+        // A scalar remainder may be followed by a second vector span.
+        if (i == nframes || v.stage == kEnvOff)
+            return;
+        qRng = initRng4(v.rng);
     }
+    v.rng = vgetq_lane_u32(qRng, 3);
 }
 
 template <bool Lowpass>
 KERF_INLINE void generalBlock(Voice& v, const VoiceId& id, const Frame& frame, const SampleCoeffs& c, float* left,
-                              float* right, uint32_t nframes, bool reportEnds, EndEvent* ends, uint32_t* endCount)
+                              uint32_t nframes, bool reportEnds, EndEvent* ends, uint32_t* endCount)
 {
-    if (staticTuneBlock(frame, c))
-        return generalBlockInner<Lowpass, true>(v, id, frame, c, left, right, nframes, reportEnds, ends, endCount);
-    return generalBlockInner<Lowpass, false>(v, id, frame, c, left, right, nframes, reportEnds, ends, endCount);
+    if (staticTuneBlock(v, frame, c))
+        return generalBlockInner<Lowpass, true>(v, id, frame, c, left, nframes, reportEnds, ends, endCount);
+    return generalBlockInner<Lowpass, false>(v, id, frame, c, left, nframes, reportEnds, ends, endCount);
+}
+#endif
+
+#if defined(__arm__) && ! defined(__aarch64__)
+// Generate four successive values in sample order. Settled controls only need a broadcast.
+KERF_INLINE float32x4_t ramp4(Ramp& r)
+{
+    if (r.settled())
+        return vdupq_n_f32(r.value());
+    alignas(16) float values[4];
+    r.next4(values);
+    return vld1q_f32(values);
+}
+
+// Pulse width can cross a phase in the middle of a group. Test each lane against its
+// own width, then use the usual polynomial for the rare group that touches an edge.
+KERF_NOINLINE float32x4_t movingWave4(int wave, uint32_t phase, uint32_t step, uint32x4_t widths)
+{
+    if (wave != 1)
+        return oscWave4(wave, phase, step, 0, 1.f);
+    // Even a moving duty cycle is often far from every sample in the group.
+    // The wrap test still applies to the fixed rising edge.
+    const uint32_t next = phase + 4u * step;
+    const uint32_t five = 5u * step;
+    const auto lo = vmin_u32(vget_low_u32(widths), vget_high_u32(widths));
+    const auto hi = vmax_u32(vget_low_u32(widths), vget_high_u32(widths));
+    if (next >= five)
+    {
+        if (next < vget_lane_u32(vpmin_u32(lo, lo), 0))
+            return vdupq_n_f32(1.f);
+        if (next - five >= vget_lane_u32(vpmax_u32(hi, hi), 0))
+            return vdupq_n_f32(-1.f);
+    }
+    const uint32x4_t lanes = {0, 1, 2, 3};
+    const auto phases = vmlaq_n_u32(vdupq_n_u32(phase), lanes, step);
+    const uint32x4_t ahead = vaddq_u32(phases, vdupq_n_u32(step));
+    const uint32x4_t edge = vcltq_u32(vminq_u32(ahead, vsubq_u32(ahead, widths)), vdupq_n_u32(2 * step));
+    const auto either = vorr_u32(vget_high_u32(edge), vget_low_u32(edge));
+    if (__builtin_expect((vget_lane_u32(either, 0) | vget_lane_u32(either, 1)) == 0, 1))
+        return vbslq_f32(vcltq_u32(phases, widths), vdupq_n_f32(1.f), vdupq_n_f32(-1.f));
+    alignas(16) float values[4];
+    alignas(16) uint32_t pw[4];
+    vst1q_u32(pw, widths);
+    for (unsigned j = 0; j < 4; ++j)
+    {
+        values[j] = squarePhase(phase, step, pw[j], 1.f);
+        phase += step;
+    }
+    return vld1q_f32(values);
+}
+
+// A source ramp changes the oscillator gains or the clipper on every sample. The
+// phase steps stay constant until the next tick, so the independent part runs four
+// wide. Keep the TPT recurrence and envelope steps in the original sample order.
+KERF_NOINLINE void movingGroups(Voice& v, const Frame& f, Sources& src, uint32_t count, float* __restrict__ out)
+{
+    const auto gain = [](int w) { return w == 0 ? kSawGain : w == 1 ? kSquareGain : kTriGain; };
+    const float g1 = gain(f.wave1) * kSourceScale, g2 = gain(f.wave2) * kSourceScale;
+    // A fixed 50% duty cycle lets the sub reuse the regular plateau/edge test.
+    const bool muteSub = src.sub.settled() && src.sub.value() == 0.f;
+    uint32x4_t rng = initRng4(v.rng);
+    auto coeff = vld1q_f32(&v.a1);
+    const auto target = vld1q_f32(&v.a1t);
+    float s1 = v.s1, s2 = v.s2, amp = v.amp, boost = v.boost;
+    uint32_t stage = v.stage;
+    for (uint32_t i = 0; i < count; i += 4)
+    {
+        const auto drive = vminq_f32(vdupq_n_f32(1.f), vmaxq_f32(vdupq_n_f32(0.f), ramp4(src.drive)));
+        const auto pre = vmlaq_n_f32(vdupq_n_f32(1.15f), drive, 2.4f);
+        const auto m1 = vmulq_n_f32(ramp4(src.mix1), g1);
+        const auto m2 = vmulq_n_f32(ramp4(src.mix2), g2);
+        const auto noise = vmulq_f32(vmulq_n_f32(ramp4(src.noise), kNoiseGain * kSourceScale), pre);
+        const auto pw = vmlaq_n_f32(vdupq_n_f32(.05f), ramp4(src.pulse), .9f);
+        const auto width = vcvtq_n_u32_f32(vminq_f32(vdupq_n_f32(.95f), vmaxq_f32(vdupq_n_f32(.05f), pw)), 32);
+        const auto dc = vmlaq_n_f32(vdupq_n_f32(-1.f), vcvtq_n_f32_u32(width, 32), 2.f);
+        const auto sum = vaddq_f32(f.wave1 == 1 ? m1 : vdupq_n_f32(0.f), f.wave2 == 1 ? m2 : vdupq_n_f32(0.f));
+        const auto bias = vsubq_f32(vmulq_f32(vnegq_f32(vmulq_f32(dc, sum)), pre), noise);
+        const auto a = vmulq_f32(movingWave4(f.wave1, v.phase1, v.step1, width), vmulq_f32(m1, pre));
+        const auto b = vmulq_f32(movingWave4(f.wave2, v.phase2, v.step2, width), vmulq_f32(m2, pre));
+        auto s = vdupq_n_f32(0.f);
+        if (! muteSub)
+        {
+            const auto sub = vmulq_f32(vmulq_n_f32(ramp4(src.sub), kSubGain * kSourceScale), pre);
+            s = vmulq_f32(oscWave4(1, v.phaseSub, v.stepSub, 0x80000000u, 1.f), sub);
+        }
+        v.phase1 += 4 * v.step1;
+        v.phase2 += 4 * v.step2;
+        v.phaseSub += 4 * v.stepSub;
+        rng = vaddq_u32(vmulq_n_u32(rng, kLcgA4), vdupq_n_u32(kLcgC4));
+        const auto n = vcvtq_n_f32_u32(vshrq_n_u32(rng, 8), 23);
+        const auto mix = vmlaq_f32(vaddq_f32(vaddq_f32(a, b), vaddq_f32(s, bias)), n, noise);
+        const auto smooth = ramp4(src.smooth);
+        const auto curve = vmlaq_f32(vdupq_n_f32(.18f), vmulq_n_f32(drive, .55f),
+                                      vsubq_f32(vdupq_n_f32(1.f), smooth));
+        const auto limit = vmlsq_n_f32(vdupq_n_f32(1.65f), smooth, .29f);
+        const auto x = vminq_f32(vmaxq_f32(mix, vnegq_f32(limit)), limit);
+        const auto cut = vminq_f32(vdupq_n_f32(.72f), vmulq_f32(curve, vmulq_f32(x, x)));
+        alignas(16) float driven[4];
+        vst1q_f32(driven, vmlsq_f32(x, x, cut));
+        for (unsigned j = 0; j < 4; ++j)
+        {
+            stepEnvelope(stage, amp, f.attackStep, f.decayStep, f.sustain, v.fall);
+            coeff = glideQ(coeff, target);
+            glideBoost(boost, v.boostT);
+            const float a1 = vgetq_lane_f32(coeff, 0), a2 = vgetq_lane_f32(coeff, 1), a3 = vgetq_lane_f32(coeff, 2);
+            const float y = f.mLp == 1.f
+                                ? filterLow(driven[j], s1, s2, a1, a2, a3)
+                                : filterOut(driven[j], s1, s2, a1, a2, a3, vgetq_lane_f32(coeff, 3),
+                                            f.mLp, f.mBp, f.mHp, f.mNotch);
+            out[i + j] = 0.f + (y * amp) * (boost * v.gain);
+        }
+    }
+    v.s1 = s1;
+    v.s2 = s2;
+    v.amp = amp;
+    v.boost = boost;
+    v.stage = stage;
+    v.rng = vgetq_lane_u32(rng, 3);
+    vst1q_f32(&v.a1, coeff);
+    v.until -= count;
 }
 #endif
 
 } // namespace
 
+uint32_t renderSources(Voice& voice, const VoiceId& id, Frame& f, Sources& sources, uint32_t count,
+                       float sampleRate, float* out)
+{
+    SampleCoeffs c;
+    uint32_t i = 0;
+#if defined(__arm__) && ! defined(__aarch64__)
+    // For a falling envelope, (1 - fall)^n >= 1 - n * fall. Leave room for
+    // float rounding and use the sample loop whenever a note could end in this span.
+    if (count >= 4 && (voice.stage <= kEnvSustain || voice.amp * (1.f - count * voice.fall) > 1.01e-6f))
+    {
+        if (voice.until == kSnap || voice.until == 0)
+        {
+            // Only drive affects tuning. Peek at the first value without advancing twice.
+            auto drive = sources.drive;
+            f.driveGain = drive.next();
+            tuneFrom(f, id, sampleRate, std::clamp(f.driveGain, 0.f, 1.f), c);
+            retuneActive(voice, f, c, voice.amp, voice.until == kSnap);
+            voice.gain = c.voiceGain;
+            voice.until = kControlFrames;
+        }
+        // A raised sub can now be the fastest oscillator. All five-step
+        // edge tests must fit in one phase word, including the sub.
+        if (voice.step1 < 0x33333333u && voice.step2 < 0x33333333u && voice.stepSub < 0x33333333u)
+        {
+            i = count & ~3u;
+            movingGroups(voice, f, sources, i, out);
+            if (i == count)
+                return count;
+            sources.read(f);
+        }
+    }
+#endif
+    for (; i < count; ++i)
+    {
+        // The caller initialized the frame at the start of the span. Leave
+        // settled source values in it, including ramps that end mid-span.
+        if (! sources.mix1.settled())
+            f.mix1 = sources.mix1.next() * kSourceScale;
+        if (! sources.mix2.settled())
+            f.mix2 = sources.mix2.next() * kSourceScale;
+        if (! sources.sub.settled())
+            f.mixSub = sources.sub.next() * kSourceScale;
+        if (! sources.noise.settled())
+            f.mixNoise = sources.noise.next() * kSourceScale;
+        if (! sources.drive.settled())
+            f.driveGain = sources.drive.next();
+        if (! sources.smooth.settled())
+            f.smooth = sources.smooth.next();
+        if (! sources.pulse.settled())
+            f.pw = Sources::pulseWidth(sources.pulse.next());
+        if (voice.until == kSnap || voice.until == 0)
+        {
+            coeffsFrom(f, id, sampleRate, c);
+            controlVoice(voice, f, c);
+        }
+        else
+        {
+            --voice.until;
+            mixFrom(c, f);
+        }
+        float l;
+        sampleVoice(voice, c, l);
+        out[i] = 0.f + l; // preserve the sign of zero from mixing into a cleared buffer
+        if (voice.stage == kEnvOff)
+        {
+            sources.advance(count - i - 1);
+            std::memset(out + i + 1, 0, (count - i - 1) * sizeof(float));
+            return i + 1;
+        }
+    }
+    return count;
+}
+
 template <bool kUniform>
 void renderBlock(Voice& voice, const VoiceId& id, bool reportEnds, const Frame* frames, uint32_t nframes,
-                 float sampleRate, float* left, float* right, EndEvent* ends, uint32_t* endCount)
+                 float sampleRate, float* left, EndEvent* ends, uint32_t* endCount,
+                 SampleCoeffs& held, uint32_t stride = 0)
 {
-    const SampleCoeffs held = coeffsFrom(frames[0], id, sampleRate);
     if constexpr (kUniform)
     {
         const bool lp = held.mLp == 1.f && held.mBp == 0.f && held.mHp == 0.f && held.mNotch == 0.f;
@@ -2166,26 +2420,26 @@ void renderBlock(Voice& voice, const VoiceId& id, bool reportEnds, const Frame* 
         const int w2 = held.wave2;
         if (w1 == 1 && w2 == 1 && lp)
         {
-            renderTuned<1, 1, true>(voice, id, reportEnds, frames[0], held, nframes, left, right, ends, endCount);
+            renderTuned<1, 1, true>(voice, id, reportEnds, frames[0], held, nframes, left, ends, endCount);
             return;
         }
         if (w1 >= 0 && w1 <= 2 && w2 >= 0 && w2 <= 2)
         {
 #if defined(__arm__) && ! defined(__aarch64__)
             if (lp)
-                generalBlock<true>(voice, id, frames[0], held, left, right, nframes, reportEnds, ends, endCount);
+                generalBlock<true>(voice, id, frames[0], held, left, nframes, reportEnds, ends, endCount);
             else
-                generalBlock<false>(voice, id, frames[0], held, left, right, nframes, reportEnds, ends, endCount);
+                generalBlock<false>(voice, id, frames[0], held, left, nframes, reportEnds, ends, endCount);
             return;
 #else
 #define KERF_TUNE(A, B)                                                                                              \
     if (w1 == (A) && w2 == (B))                                                                                      \
     {                                                                                                                \
         if (lp)                                                                                                      \
-            renderTuned<(A), (B), true>(voice, id, reportEnds, frames[0], held, nframes, left, right, ends,          \
+            renderTuned<(A), (B), true>(voice, id, reportEnds, frames[0], held, nframes, left, ends,          \
                                         endCount);                                                                   \
         else                                                                                                         \
-            renderTuned<(A), (B), false>(voice, id, reportEnds, frames[0], held, nframes, left, right, ends,         \
+            renderTuned<(A), (B), false>(voice, id, reportEnds, frames[0], held, nframes, left, ends,         \
                                          endCount);                                                                  \
         return;                                                                                                      \
     }
@@ -2207,21 +2461,23 @@ void renderBlock(Voice& voice, const VoiceId& id, bool reportEnds, const Frame* 
         if (voice.stage == kEnvOff)
             continue;
         const uint32_t before = voice.stage;
-        const SampleCoeffs& c = kUniform ? held : coeffsFrom(frames[frame], id, sampleRate);
-        // The retune is a separate call so its Taylor series stays out of the sample loop's instruction lines.
-        if (voice.until == kSnap || voice.until == 0)
+        const bool tunes = voice.until == kSnap || voice.until == 0;
+        const Frame& input = frames[kUniform ? 0 : frame * stride];
+        if constexpr (! kUniform)
         {
-            if constexpr (kUniform)
-                controlVoice(voice, frames[0], held);
+            if (tunes)
+                coeffsFrom(input, id, sampleRate, held);
             else
-                controlVoice(voice, frames[frame], c);
+                mixFrom(held, input);
         }
+        // The retune is a separate call so its Taylor series stays out of the sample loop's instruction lines.
+        if (tunes)
+            controlVoice(voice, input, held);
         else
             --voice.until;
-        float l = 0.f, r = 0.f;
-        sampleVoice(voice, c, l, r);
-        left[frame] += l;
-        right[frame] += r;
+        float l = 0.f;
+        sampleVoice(voice, held, l);
+        left[frame] = 0.f + l;
         if (! reportEnds || ! ends || ! endCount || before == kEnvOff || voice.stage != kEnvOff)
             continue;
         EndEvent& e = ends[(*endCount)++];
@@ -2234,16 +2490,47 @@ void renderBlock(Voice& voice, const VoiceId& id, bool reportEnds, const Frame* 
     }
 }
 
+// Each kernel owns its output. Add to positive zero in registers to retain
+// the original signed-zero behavior without reading a cleared buffer.
+void renderPrepared(Voice& voice, const VoiceId& id, Prepared& block, uint32_t nframes, float sampleRate,
+                    float* left, EndEvent* ends, uint32_t* endCount)
+{
+    if (! block.valid)
+        coeffsFrom(block.frame, id, sampleRate, block.coeffs);
+#if defined(__arm__) && ! defined(__aarch64__)
+    // The plug-in supplies one of three waveforms and exactly one filter mode.
+    // Skip the generic frame dispatch and its fallback for arbitrary mixes.
+    const auto& c = block.coeffs;
+    if (c.mLp != 1.f)
+        generalBlock<false>(voice, id, block.frame, c, left, nframes, true, ends, endCount);
+    else if (c.wave1 == 1 && c.wave2 == 1)
+        renderTuned<1, 1, true>(voice, id, true, block.frame, c, nframes, left, ends, endCount);
+    else
+        generalBlock<true>(voice, id, block.frame, c, left, nframes, true, ends, endCount);
+#else
+    renderBlock<true>(voice, id, true, &block.frame, nframes, sampleRate, left, ends, endCount, block.coeffs);
+#endif
+}
+
 void renderVoice(Kernel kernel, Voice& voice, const VoiceId& id, bool reportEnds, const Frame* frames, uint32_t nframes,
                  float sampleRate, float* left, float* right, EndEvent* ends, uint32_t* endCount, uint32_t frameStride)
 {
-    (void)kernel;
     if (nframes == 0)
         return;
-    if (frameStride == 0)
-        renderBlock<true>(voice, id, reportEnds, frames, nframes, sampleRate, left, right, ends, endCount);
+    SampleCoeffs held;
+    if (frameStride == 0 && kernel == nativeKernel())
+    {
+        coeffsFrom(frames[0], id, sampleRate, held);
+        renderBlock<true>(voice, id, reportEnds, frames, nframes, sampleRate, left, ends, endCount, held);
+    }
     else
-        renderBlock<false>(voice, id, reportEnds, frames, nframes, sampleRate, left, right, ends, endCount);
+    {
+        // A scalar reference on NEON hosts uses the per-sample oscillator/filter loop.
+        renderBlock<false>(voice, id, reportEnds, frames, nframes, sampleRate, left, ends, endCount,
+                           held, frameStride != 0 ? 1 : 0);
+    }
+    if (right != left)
+        std::memcpy(right, left, nframes * sizeof(float));
 }
 
 } // namespace kerf

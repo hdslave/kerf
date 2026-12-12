@@ -1,14 +1,73 @@
-hdslave Kerf 0.1.0
+hdslave Kerf 0.6.1
 ==================
 
 A monophonic subtractive synthesizer for the SP-16 (CLAP id com.hdslave.kerf).
 
   Two oscillators (saw, square or triangle), a sub, noise, a drive and a resonant
   multimode filter, with an envelope, glide and an LFO. Its own page: drag the pad
-  for cutoff and resonance, turn the big knob for oscillator 1. Four bundled presets:
-  Saw Pad, Square Bass, Keys and Fifth.
+  for cutoff and resonance, turn the big knob for oscillator 1.
 
-  The six encoders follow four pages: Sound, Mix, Envelope, Motion.
+  The six encoders follow nine pages. Sound, Mix, Envelope and Motion keep their
+  order. Drive puts Curve, Drive, Cutoff, Resonance, Sub and Level together.
+
+  Classic keeps the original response and loads with older projects. Smooth
+  rounds off loud peaks and compensates the output gain as Drive increases.
+  Listen at matched levels when comparing curves. Both use the same filter opening.
+
+  On the Dynamics page, lower Input trim to soften the sound hitting Drive.
+  All four sources move together over 10 ms. Use Level to match output loudness.
+  Raise Velocity to cutoff to make soft notes darker. At 3 octaves, half velocity
+  lowers cutoff by 1.5 octaves. Full velocity keeps the usual brightness.
+  The first six presets and projects saved before 0.3.0 start with both controls at zero.
+
+  Articulation controls the start of each note. Pitch start sets the initial
+  offset from -36 to +36 semitones. Pitch decay is the time to fall to 1% of
+  that offset. Try +30 for a kick or -7 for a rising lead. Osc 2 phase sets
+  where the second oscillator starts in its cycle. These controls take effect
+  at the next attack. The original settings are 0 semitones and 37% phase.
+
+  Trigger controls overlapping notes. Auto keeps the original behavior, with a
+  new attack when Glide is off and connected notes when Glide is on. Legato
+  keeps the envelopes running even with Glide off. Retrigger starts a fresh
+  attack on every press and can still slide from the previous pitch.
+
+  The Contour page adds three options. All start at their original settings
+  when you open a project saved before 0.5.0.
+
+  Filter decay starts at Linked, where Filter env follows the amp envelope.
+  Turn it up for an independent sweep from 1 ms to 5 s. A positive Filter env
+  gives a bright attack. A negative amount opens the filter as the note rings.
+  LFO phase moves the starting point of the modulation. Try 50% to reverse
+  the first sweep. Both controls take effect at the next fresh attack.
+
+  Note blend eases the change from a ringing note to the next key. Try 16 or
+  32 samples for a smoother line, 8 for a shorter transition, or Off for the
+  original response. The first attack from silence stays unchanged.
+
+  Harmony turns a single key into a chord. Raise Osc 2 mix and Sub to hear
+  both intervals. Try Osc 2 interval +4 and Sub interval +7 for a major
+  chord, or +3 and +7 for minor. Both controls cover -24 to +24 semitones.
+  The original settings are 0 and -12. Detune still offsets oscillator 2.
+
+  Equal uses keyboard intervals. Pure tunes both intervals to the root with
+  simple ratios. Try zero Detune on a long chord and switch between them.
+  Changes apply at the next fresh attack. Use Retrigger for a new chord
+  on every step, including overlapping notes. Legato keeps the voicing.
+
+  The seventeen presets include Saw Pad, Square Bass, Keys and Fifth.
+  Square Punch keeps the Square Bass patch with less Drive and more attack.
+  Smooth Lead uses two saws with the Smooth curve and high Drive.
+  Glass Keys adds a quiet saw an octave above a triangle. Try soft and hard hits.
+  Touch Bass opens up with velocity over a square, saw and sub.
+  Drop Kick falls rapidly into a low triangle. Try MIDI note 36.
+  Scoop Lead rises into the first note of each connected phrase.
+  Phase Pluck starts two square waves a quarter cycle apart.
+  Rubber Bass gives a short bright attack over a sustained bass note.
+  Bloom Keys opens the filter over about a second.
+  Offbeat starts its beat-synced filter movement half a cycle later.
+  Velvet Major plays a sustained major triad from one key.
+  Minor Stab pairs a minor triad with a short filter sweep.
+  Deep Fifth puts the sub two octaves below the root. Try MIDI note 57.
 
 Installing
 ----------

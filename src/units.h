@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 namespace kerf::units
 {
@@ -31,9 +32,46 @@ inline double secondsToValue(double s)
 {
     return std::cbrt((s - 0.001) / 4.999);
 }
+// Cutoff and gain ultimately store binary32. On ARM the general pow call costs
+// thousands of instructions per change. Reduce to |r| <= ln(2)/2 and compute
+// exp(r) in binary64. The [5/5] Padé form shares the even and odd terms.
+// Near any float boundary or halfway point use the original library conversion.
+// Only normal positive results in the two parameter ranges reach this path.
+inline bool controlExp(double x, double scale, float& result)
+{
+    if (!(x >= -6.0 && x <= 7.0))
+        return false;
+    const int n = static_cast<int>(x * 1.4426950408889634 + (x < 0 ? -0.5 : 0.5));
+    const double r = x - n * 0.6931471805599453;
+    const double r2 = r * r;
+    const double even = 1.0 + r2 * (1.0 / 9.0 + r2 * (1.0 / 1008.0));
+    const double odd = r * (0.5 + r2 * (1.0 / 72.0 + r2 * (1.0 / 30240.0)));
+    const double p = (even + odd) / (even - odd);
+    const double y = (scale / 1024.0) * static_cast<double>(1u << (n + 10)) * p;
+    uint64_t bits;
+    std::memcpy(&bits, &y, sizeof bits);
+    // A float discards 29 fraction bits. Reserve 4096 double ULPs on either
+    // side of each half-ULP boundary, far more than range reduction and rounding.
+    if (((static_cast<uint32_t>(bits) + 4096u) & 0x0fffffffu) <= 8192u)
+        return false;
+    result = static_cast<float>(y);
+    return true;
+}
+
+inline float cutoffHz(float v)
+{
+    if (v == 0.f || v == 1.f)
+        return v == 0.f ? 20.f : 20000.f;
+    float result;
+    return controlExp(v * 6.907755278982137, 20., result) ? result : static_cast<float>(hz(v));
+}
 inline float gain(double db)
 {
-    return static_cast<float>(std::pow(10.0, db / 20.0));
+    if (db == 0)
+        return 1.f;
+    float result;
+    return controlExp(db * 0.11512925464970229, 1., result) ? result
+                                                          : static_cast<float>(std::pow(10.0, db / 20.0));
 }
 
 inline void hzText(double v, char* out, uint32_t size)

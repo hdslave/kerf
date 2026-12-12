@@ -24,7 +24,7 @@ PluginBase::PluginBase(const clap_host_t* host, const PluginDef& def) : host_(ho
     installGlue(plugin_);
 }
 
-int PluginBase::indexOf(clap_id id) const
+int PluginBase::findParam(clap_id id) const
 {
     for (uint32_t i = 0; i < def_.paramCount; ++i)
         if (def_.params[i].id == id)
@@ -54,6 +54,8 @@ void PluginBase::setFromHost(uint32_t index, double v)
 
 void PluginBase::syncParams()
 {
+    // Clear before reading. An edit racing the scan will request another pass.
+    editsPending_.exchange(false, std::memory_order_acquire);
     for (uint32_t i = 0; i < def_.paramCount; ++i)
     {
         const double v = values_[i].load(std::memory_order_relaxed);
@@ -82,6 +84,7 @@ void PluginBase::setAllFromMain(const double* values)
 {
     for (uint32_t i = 0; i < def_.paramCount; ++i)
         values_[i].store(clamp(i, values[i]), std::memory_order_relaxed);
+    editsPending_.store(true, std::memory_order_release);
     screenChanged();
 }
 
@@ -89,6 +92,7 @@ void PluginBase::editFromScreen(uint32_t index, double v, Gesture gesture)
 {
     v = clamp(index, v);
     values_[index].store(v, std::memory_order_relaxed); // heard from the next block on, shown at once
+    editsPending_.store(true, std::memory_order_release);
     const uint32_t w = queueWrite_.load(std::memory_order_relaxed);
     if (w - queueRead_.load(std::memory_order_acquire) < kQueueSize)
     {
@@ -108,6 +112,8 @@ void PluginBase::sendScreenEdits(const clap_output_events_t* out)
 {
     uint32_t r = queueRead_.load(std::memory_order_relaxed);
     const uint32_t w = queueWrite_.load(std::memory_order_acquire);
+    if (r == w)
+        return; // no edit consumed, no read index to publish
     for (; r != w; ++r)
     {
         const ScreenEdit& edit = queue_[r % kQueueSize];
@@ -268,6 +274,7 @@ struct Glue
     {
         auto& s = self(p);
         s.sampleRate_ = rate;
+        s.editsPending_.store(false, std::memory_order_relaxed); // onReset reads the entire patch below
         for (uint32_t i = 0; i < s.def_.paramCount; ++i)
             s.applied_[i] = s.value(i);
         s.active_ = s.onActivate(rate);
@@ -280,8 +287,12 @@ struct Glue
     static clap_process_status process(const clap_plugin_t* p, const clap_process_t* pr)
     {
         auto& s = self(p);
-        s.sendScreenEdits(pr->out_events);
-        s.syncParams();
+        // Most callbacks have no screen or preset edits pending. Keep the
+        // queue drain and parameter scan off that path.
+        if (s.queueRead_.load(std::memory_order_relaxed) != s.queueWrite_.load(std::memory_order_acquire))
+            s.sendScreenEdits(pr->out_events);
+        if (s.editsPending_.load(std::memory_order_relaxed))
+            s.syncParams();
         return s.onProcess(pr);
     }
     static const void* getExtension(const clap_plugin_t* p, const char* id);

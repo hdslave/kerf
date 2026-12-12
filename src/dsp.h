@@ -41,6 +41,44 @@ class Ramp
             value_ = target_;
         return value_;
     }
+    // Four consecutive additions, in order. A group containing the end of a
+    // ramp must reach the exact target on the same sample as next().
+    void next4(float* out)
+    {
+        if (left_ <= 4)
+        {
+            for (unsigned i = 0; i < 4; ++i)
+                out[i] = next();
+            return;
+        }
+        left_ -= 4;
+        for (unsigned i = 0; i < 4; ++i)
+            out[i] = (value_ += step_);
+    }
+    // Preserve the rounding of next() even when only the last value is read.
+    void advance(uint32_t frames)
+    {
+        if (! left_)
+            return;
+        if (frames >= left_)
+        {
+            snap(target_);
+            return;
+        }
+        left_ -= frames;
+        // Most tuning ramps advance one frame, then the other fifteen.
+        // Keep the exact sequence of additions without a branch per sample.
+        while (frames >= 4)
+        {
+            value_ += step_;
+            value_ += step_;
+            value_ += step_;
+            value_ += step_;
+            frames -= 4;
+        }
+        while (frames--)
+            value_ += step_;
+    }
     bool settled() const { return left_ == 0; }
     float value() const { return value_; }
 

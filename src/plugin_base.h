@@ -54,7 +54,7 @@ struct PluginDef
     uint8_t stateVersion; // the first byte of the saved state; raise it when the meaning of a saved value changes
 };
 
-constexpr uint32_t kMaxParams = 32;
+constexpr uint32_t kMaxParams = 40;
 constexpr uint32_t kMaxFrames = 64; // the largest block: hosts call activate(rate, 1, 64) (SPEC 3, Audio)
 
 // The number of parameters in a table, for PluginDef::paramCount; a table larger than kMaxParams does not compile.
@@ -67,6 +67,8 @@ template <uint32_t N> constexpr uint32_t paramCountOf(const ParamInfo (&)[N])
 // Lock-free on the unit (ARMv7-A has 64-bit exclusive loads and stores) and on desktop CPUs. If this ever fails,
 // store floats instead: a lock here would make the audio thread wait for the main thread.
 static_assert(std::atomic<double>::is_always_lock_free, "parameter values must be lock-free atomics");
+
+static_assert(std::atomic<bool>::is_always_lock_free, "edit notification must be lock-free");
 
 class PluginBase
 {
@@ -82,7 +84,14 @@ class PluginBase
     // Parameters by index into the table. Any thread.
     double value(uint32_t index) const { return values_[index].load(std::memory_order_relaxed); }
     const ParamInfo& param(uint32_t index) const { return def_.params[index]; }
-    int indexOf(clap_id id) const;
+    int indexOf(clap_id id) const
+    {
+        // Kerf's permanent ids start at one and follow the parameter table.
+        const uint32_t index = id - 1;
+        if (index < def_.paramCount && def_.params[index].id == id)
+            return static_cast<int>(index);
+        return findParam(id);
+    }
 
     // An edit made on the plug-in's own screen [main]. Wrap a drag in begin ... end so the host records one gesture.
     enum class Gesture
@@ -113,9 +122,10 @@ class PluginBase
     // ---- Helpers for onProcess ----
     // Handles a CLAP_EVENT_PARAM_VALUE (returns true); any other event returns false. [audio]
     bool paramEvent(const clap_event_header_t* e);
-    // Runs render(from, to) for each stretch of frames between events and handle(event) for each event at its frame,
-    // in time order. This is how a plug-in times everything by frames rather than by blocks. [audio]
-    template <class Render, class Handle> static void slices(const clap_process_t* p, Render&& render, Handle&& handle);
+    // Render up to each event, apply host parameters directly and pass other
+    // events to handle(event) at their exact frame in input order. [audio]
+    template <const auto& Params, class Render, class Handle>
+    void slices(const clap_process_t* p, Render&& render, Handle&& handle);
 
     // Sets every parameter at once, e.g. from a bundled preset [main]. Values are clamped to their ranges.
     void setAllFromMain(const double* values);
@@ -128,7 +138,10 @@ class PluginBase
     bool active_ = false; // between activate and deactivate [main]
 
   private:
-    void syncParams();                                    // [audio] picks up values the main thread set
+    int findParam(clap_id id) const;
+    void syncParams();
+    // Only main-thread edits need a scan. Host events are already applied on the audio thread.
+    std::atomic<bool> editsPending_{false};
     void sendScreenEdits(const clap_output_events_t* out); // [audio] reports the screen's edits to the host
     void setFromHost(uint32_t index, double value);
     double clamp(uint32_t index, double value) const;
@@ -155,30 +168,53 @@ class PluginBase
     friend struct Glue;
 };
 
-template <class Render, class Handle> void PluginBase::slices(const clap_process_t* p, Render&& render, Handle&& handle)
+template <const auto& Params, class Render, class Handle>
+void PluginBase::slices(const clap_process_t* p, Render&& render, Handle&& handle)
 {
+    // Check the one-based id layout once at compile time. Repeated step
+    // locks then need only a bounds check, even for an unknown host id.
+    static_assert([] {
+        for (uint32_t i = 0; i < paramCountOf(Params); ++i)
+            if (Params[i].id != i + 1)
+                return false;
+        return true;
+    }(), "Audio parameter ids must follow their table order");
     const uint32_t frames = p->frames_count;
     const uint32_t count = p->in_events ? p->in_events->size(p->in_events) : 0;
-    uint32_t frame = 0, next = 0;
-    for (;;)
+    uint32_t frame = 0;
+    for (uint32_t i = 0; i < count; ++i)
     {
-        // Every event due at this frame (or, at the end of the block, any left over).
-        while (next < count)
+        const auto* e = p->in_events->get(p->in_events, i);
+        // Repeated step locks do not restart a ramp. Keep the host write, but leave the
+        // render span intact. Compare only after handling every preceding event in order.
+        int index = -1;
+        if (e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->type == CLAP_EVENT_PARAM_VALUE)
         {
-            const clap_event_header_t* e = p->in_events->get(p->in_events, next);
-            if (e->time > frame && frame < frames)
-                break;
-            handle(e);
-            ++next;
+            const auto* v = reinterpret_cast<const clap_event_param_value_t*>(e);
+            const uint32_t slot = v->param_id - 1;
+            if (slot >= paramCountOf(Params))
+                continue;
+            index = static_cast<int>(slot);
+            if (v->value == applied_[index])
+            {
+                values_[index].store(v->value, std::memory_order_relaxed);
+                continue;
+            }
         }
-        if (frame >= frames)
-            return;
-        uint32_t end = frames;
-        if (next < count)
-            end = std::min(end, p->in_events->get(p->in_events, next)->time);
-        render(frame, end);
-        frame = end;
+        const uint32_t end = std::min(e->time, frames);
+        if (end > frame)
+        {
+            render(frame, end);
+            frame = end;
+        }
+        // Use the resolved index only after rendering up to the event.
+        if (index >= 0)
+            setFromHost(static_cast<uint32_t>(index), reinterpret_cast<const clap_event_param_value_t*>(e)->value);
+        else
+            handle(e);
     }
+    if (frame < frames)
+        render(frame, frames);
 }
 
 } // namespace kerf

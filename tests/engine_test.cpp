@@ -2,6 +2,7 @@
 //
 // One voice. Block splits must not change the signal, and one shared control frame must match a frame repeated per sample.
 #include "engine.h"
+#include "units.h"
 
 #include <algorithm>
 #include <cmath>
@@ -67,7 +68,6 @@ void prime(kerf::Voice& v, kerf::VoiceId& id, int key, float velocity, uint32_t 
     v.amp = amp;
     v.until = 0;
     v.rng = 0x1234u + static_cast<uint32_t>(key);
-    v.inv1 = v.inv2 = v.invSub = 1.f;
     v.currentSemi = static_cast<float>(key - 69);
     v.a1 = 1.f;
     v.k = 1.7f;
@@ -110,7 +110,7 @@ Rendered run(kerf::Kernel kernel, const kerf::Voice& start, const kerf::VoiceId&
 
 bool sameVoice(const kerf::Voice& a, const kerf::Voice& b)
 {
-    // The tail of Voice is alignment padding. A copy may leave it untouched, so it is not part of the signal.
+    // Compare every field through the last lifecycle counter.
     constexpr size_t used = offsetof(kerf::Voice, stage) + sizeof(kerf::Voice::stage);
     return std::memcmp(&a, &b, used) == 0;
 }
@@ -263,6 +263,46 @@ int main(int argc, char** argv)
         return 0;
     }
     bool ok = true;
+    // Keep the fast logarithmic knob conversions identical at binary32 precision.
+    for (int i = 0; i <= 8192; ++i)
+    {
+        const float v = static_cast<float>(i) / 8192.f;
+        const double db = -48. + 54. * v;
+        const double x = -6. + 13. * v;
+        float expValue;
+        const bool direct = kerf::units::controlExp(x, 1., expValue);
+        if ((direct && expValue != static_cast<float>(std::exp(x))) ||
+            kerf::units::cutoffHz(v) != static_cast<float>(kerf::units::hz(v)) ||
+            kerf::units::gain(db) != static_cast<float>(std::pow(10., db / 20.)))
+        {
+            std::fprintf(stderr, "control conversion drift at step %d\n", i);
+            ok = false;
+            break;
+        }
+    }
+    // A 10 ms resonance ramp at 44.1 kHz finishes between retunes. The uniform
+    // square kernel must use the last latched boost until the next voice tick.
+    {
+        constexpr uint32_t ramp = 441, n = 512;
+        kerf::Voice voice{};
+        kerf::VoiceId id{};
+        prime(voice, id, 48, .9f, kerf::kEnvSustain, .55f);
+        kerf::Frame frames[n];
+        for (uint32_t i = 0; i < n; ++i)
+        {
+            frames[i] = musical(1, 1);
+            frames[i].resonance = .2f + .65f * (std::min(i + 1, ramp) / float(ramp));
+        }
+        const uint32_t cuts[] = {ramp, n};
+        auto ref = run(kerf::Kernel::Scalar, voice, id, frames, n, cuts, 2);
+        auto shared = run(kerf::nativeKernel(), voice, id, frames, ramp, cuts, 1);
+        shared.left.resize(n);
+        shared.right.resize(n);
+        kerf::renderVoice(kerf::nativeKernel(), shared.voice, id, false, frames + ramp, n - ramp, 44100.f,
+                          shared.left.data() + ramp, shared.right.data() + ramp, nullptr, nullptr, 0);
+        ok = sameBits(ref.left, shared.left, "resonance ramp") && sameBits(ref.right, shared.right, "resonance ramp")
+             && sameVoice(ref.voice, shared.voice) && ok;
+    }
     auto checkUniform = [&](const char* label, int w1, int w2, int mode, uint32_t stage, float amp) {
         kerf::Voice voice{};
         kerf::VoiceId id{};
@@ -307,13 +347,64 @@ int main(int argc, char** argv)
     checkUniform("uniform square bp", 1, 1, 1, kerf::kEnvSustain, 0.55f);
     checkUniform("uniform saw hp", 0, 1, 2, kerf::kEnvRelease, 0.0005f);
     checkUniform("uniform tri notch", 2, 2, 3, kerf::kEnvDecay, 0.95f);
+    // Reuse the actual prepared block across callbacks. A partial first
+    // span can expire before a tuning tick. Changes during that gap must
+    // reach the next tick, and the LFO must stay in phase while inaudible.
+    for (int wave : {0, 1, 2})
+        for (float amount : {0.f, .6f})
+        {
+            kerf::Voice held{};
+            kerf::VoiceId id{};
+            prime(held, id, 57, .9f, kerf::kEnvSustain, .55f);
+            kerf::Voice reference = held;
+            kerf::Prepared block{};
+            auto& f = block.frame;
+            f = musical(wave, wave);
+            f.glideCoeff = f.lfoPitch = f.lfoFilter = f.detune = 0;
+            f.filtEnv = amount;
+            f.osc2Ratio = 1.25f;
+            f.subRatio = 1.5f;
+            for (unsigned part = 0; part < 18; ++part)
+            {
+                if (part == 5 || part == 6 || part == 13)
+                {
+                    f.bend = part == 5 ? 4.f : -3.f;
+                    f.lfoFilter = part == 13 ? .28f : 0.f;
+                    f.cutoffHz += 300.f;
+                    block.valid = false;
+                }
+                if (part == 10)
+                {
+                    held.stage = reference.stage = kerf::kEnvRelease;
+                    held.fall = reference.fall = .001f;
+                }
+                const unsigned n = part == 4 ? 7 : part == 5 ? 2 : 64;
+                std::vector<float> actual(n, 123.f), expected(n);
+                std::vector<kerf::Frame> frames(n, f);
+                kerf::renderPrepared(held, id, block, n, 44100.f, actual.data(), nullptr, nullptr);
+                block.valid = true;
+                kerf::renderVoice(kerf::Kernel::Scalar, reference, id, false, frames.data(), n, 44100.f,
+                                  expected.data(), expected.data(), nullptr, nullptr, 1);
+                if (! sameBits(actual, expected, "prepared tuning") || ! sameVoice(held, reference))
+                {
+                    std::fprintf(stderr, "prepared tuning diverged at wave %d part %u\n", wave, part);
+                    ok = false;
+                    break;
+                }
+            }
+        }
     // A retune skip must re-sync on the first retune of a new-coefficients call: uniform-stride calls with a
     // pitch-bend step between them have to match per-sample frames bit for bit, at every block size. The
     // static scene (no glide, LFO amounts at zero) is the one that takes the skip on AArch32.
-    auto checkBendStep = [&](const char* label, int w1, int w2, int mode, uint32_t span) {
+    auto checkBendStep = [&](const char* label, int w1, int w2, int mode, uint32_t span,
+                             float pitch = 0.f, float filterKeep = 0.f) {
         kerf::Voice voice{};
         kerf::VoiceId id{};
         prime(voice, id, 48, 0.9f, kerf::kEnvSustain, 0.55f);
+        voice.pitchOffset = pitch;
+        voice.pitchKeep = 0.75f;
+        voice.filterKeep = filterKeep;
+        voice.filterDecay = filterKeep > 0.f ? 1.f : 0.f;
         kerf::Frame before = musical(w1, w2);
         before.glideCoeff = 0.f;
         before.lfoPitch = 0.f;
@@ -356,6 +447,13 @@ int main(int argc, char** argv)
     checkBendStep("bend square lp 1", 1, 1, 0, 1);
     checkBendStep("bend saw lp 37", 0, 0, 0, 37);
     checkBendStep("bend square bp 37", 1, 1, 1, 37);
+    // Even with a parked amp and disconnected LFO, the independent envelopes
+    // must advance on every voice tick in both settled render kernels.
+    checkBendStep("filter square", 1, 1, 0, 64, 0.f, .94f);
+    checkBendStep("filter saw bp", 0, 0, 1, 37, 0.f, .96f);
+    checkBendStep("descending square", 1, 1, 0, 64, 24.f);
+    checkBendStep("ascending saw", 0, 0, 0, 37, -12.f);
+    checkBendStep("descending triangle bp", 2, 0, 1, 64, 7.f);
     // A decay that settles into sustain under static tune must match per-sample frames bit for bit: a retune
     // skip is only valid once the envelope was already parked at the last real retune, never on the call whose
     // amp just arrived there.

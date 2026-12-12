@@ -5,7 +5,7 @@
 #   Desktop:  cmake -S . -B build && cmake --build build
 #   The unit: cmake -S . -B build-unit -DCMAKE_TOOLCHAIN_FILE=cmake/sp16plugins-unit.cmake && cmake --build build-unit
 cmake_minimum_required(VERSION 3.16)
-project(Kerf VERSION 0.1.0 LANGUAGES C CXX)
+project(Kerf VERSION 0.6.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -54,4 +54,15 @@ if(SP16PLUGINS_CHECK)
     set(_clap "$<TARGET_FILE:Kerf>")
   endif()
   add_test(NAME sp16plugins-check COMMAND ${SP16PLUGINS_CHECK} -j 3 ${_clap})
+endif()
+
+if(UNIX)
+  add_executable(kerf-plugin-test tests/plugin_test.cpp)
+  target_include_directories(kerf-plugin-test PRIVATE src "${CLAP_INCLUDE_DIR}" "${SP16PLUGINS_INCLUDE_DIR}")
+  target_link_libraries(kerf-plugin-test PRIVATE ${CMAKE_DL_LIBS})
+  if(SP16PLUGINS_UNIT)
+    target_compile_definitions(kerf-plugin-test PRIVATE SP16PLUGINS_UNIT=1)
+  endif()
+  add_dependencies(kerf-plugin-test Kerf)
+  add_test(NAME plugin COMMAND kerf-plugin-test $<TARGET_FILE:Kerf>)
 endif()
