@@ -770,10 +770,25 @@ KERF_NOINLINE float32x4_t squareEdge4(uint32x4_t phaseV, const Voice& v, const S
 #endif
 
 #if defined(__arm__) && ! defined(__aarch64__)
+// A settled-sustain block whose retune inputs cannot move: no glide, and an LFO that is either frozen
+// (lfoStep == 0) or disconnected (both amounts exactly +0.0f, so its triangle always scales to signed zero and
+// vanishes in the following add). +0.0f is the only zero with all bits clear; a -0.0f amount conservatively takes
+// the dynamic path. The test is bitwise so the dispatch costs loads and integer ops, no floating compares.
+KERF_INLINE bool staticTuneBlock(const Frame& frame, const SampleCoeffs& c)
+{
+    uint32_t glide, step, pitch, filt;
+    std::memcpy(&glide, &frame.glideCoeff, sizeof glide);
+    std::memcpy(&step, &c.lfoStep, sizeof step);
+    std::memcpy(&pitch, &frame.lfoPitch, sizeof pitch);
+    std::memcpy(&filt, &frame.lfoFilter, sizeof filt);
+    return glide == 0 && (step == 0 || (pitch == 0 && filt == 0));
+}
+
 // Dedicated hot-path kernel for settled Sustain (amp == sustain, boost == c.boost): fused Stage A+B+C quiet loop
 // keeps all constants and state register-resident with zero inner-loop spills, exiting to C++ only on rare BLEP edges.
-KERF_NOINLINE uint32_t squareSustainSettled(Voice& v, const Frame& frame, const SampleCoeffs& c, float* left,
-                                            float* right, uint32_t index, uint32_t count)
+template <bool StaticTune>
+KERF_NOINLINE uint32_t squareSustainSettledInner(Voice& v, const Frame& frame, const SampleCoeffs& c, float* left,
+                                                 float* right, uint32_t index, uint32_t count)
 {
     uint32x4_t phaseV = vld1q_u32(&v.phase1);
     register float32x4_t coeff asm("q4") = vld1q_f32(&v.a1);
@@ -785,16 +800,48 @@ KERF_NOINLINE uint32_t squareSustainSettled(Voice& v, const Frame& frame, const 
     uint32_t leftFrames = count;
     float* lp = left + index;
     float* rp = right + index;
+    // First-retune flag for the static version (unused when every retune runs).
+    [[maybe_unused]] bool retuned = false;
 
     while (leftFrames != 0)
     {
         if (until == 0 || until == kSnap)
         {
-            const bool wasSnap = until == kSnap;
-            target = retuneActive(v, frame, c, c.sustain, wasSnap);
-            until = kControlFrames;
-            if (wasSnap)
-                coeff = target;
+            if constexpr (StaticTune)
+            {
+                // The first retune of the call always runs: it syncs steps and targets to this block's
+                // coefficients (bend, pressure and tempo can move them between calls). Later ones would
+                // rewrite identical values (amp is pinned to sustain, pitch and filter inputs are frozen),
+                // so only the countdown and the free-running LFO phase still advance: the phase matters
+                // when a later block reconnects the LFO amounts. kSnap implies the first retune (until
+                // never becomes kSnap mid-call: it only counts down from <= 16 without underflow, and
+                // neither the edge helpers nor retuneActive touch v.until), so it always takes the real path.
+                if (retuned)
+                {
+                    until = kControlFrames;
+                    float lfo = v.lfoPhase + c.lfoStep;
+                    if (lfo >= 1.f)
+                        lfo -= 1.f;
+                    v.lfoPhase = lfo;
+                }
+                else
+                {
+                    const bool wasSnap = until == kSnap;
+                    target = retuneActive(v, frame, c, c.sustain, wasSnap);
+                    until = kControlFrames;
+                    retuned = true;
+                    if (wasSnap)
+                        coeff = target;
+                }
+            }
+            else
+            {
+                const bool wasSnap = until == kSnap;
+                target = retuneActive(v, frame, c, c.sustain, wasSnap);
+                until = kControlFrames;
+                if (wasSnap)
+                    coeff = target;
+            }
         }
         uint32_t remain = until < leftFrames ? until : leftFrames;
 
@@ -992,6 +1039,14 @@ KERF_NOINLINE uint32_t squareSustainSettled(Voice& v, const Frame& frame, const 
     v.rng = vgetq_lane_u32(qRng, 3);
     v.until = until;
     return count;
+}
+
+KERF_INLINE uint32_t squareSustainSettled(Voice& v, const Frame& frame, const SampleCoeffs& c, float* left,
+                                          float* right, uint32_t index, uint32_t count)
+{
+    if (staticTuneBlock(frame, c))
+        return squareSustainSettledInner<true>(v, frame, c, left, right, index, count);
+    return squareSustainSettledInner<false>(v, frame, c, left, right, index, count);
 }
 #endif
 
@@ -1818,23 +1873,49 @@ KERF_INLINE float32x4_t oscWave4(int wave, uint32_t phase, uint32_t step, uint32
 
 // Unified 4-sample NEON voice kernel for all Saw, Triangle, Mixed and Multimode (BP/HP/Notch) settled blocks on
 // AArch32, replacing 17 scalar template instantiations while staying bit-identical to sampleVoice.
-template <bool Lowpass>
-KERF_NOINLINE void generalBlock(Voice& v, const VoiceId& id, const Frame& frame, const SampleCoeffs& c,
-                                float* left, float* right, uint32_t nframes, bool reportEnds, EndEvent* ends,
-                                uint32_t* endCount)
+template <bool Lowpass, bool StaticTune>
+KERF_NOINLINE void generalBlockInner(Voice& v, const VoiceId& id, const Frame& frame, const SampleCoeffs& c,
+                                     float* left, float* right, uint32_t nframes, bool reportEnds, EndEvent* ends,
+                                     uint32_t* endCount)
 {
     uint32_t i = 0;
     const float32x2_t dDrive = {c.noiseDrive, c.curve};
     const float32x4_t vBias = vdupq_n_f32(c.biasPre);
     const float atkFactor = 1.f - 4.f * c.attack;
     const float decFactor = 1.f - 4.f * c.decay;
+    // First-retune flag for the static version (unused when every retune runs).
+    [[maybe_unused]] bool retuned = false;
 
     while (i < nframes && v.stage != kEnvOff)
     {
         if (v.until == 0 || v.until == kSnap)
         {
-            controlVoice(v, frame, c);
-            ++v.until;
+            if constexpr (StaticTune)
+            {
+                // The first retune of the call always runs: it syncs steps, targets and gains to this block's
+                // coefficients. Later ones are idempotent only with the envelope parked at sustain (attack,
+                // decay and release move amp every sample, so their retunes recompute) and frozen
+                // pitch/filter inputs; then only the countdown and the free-running LFO phase still advance.
+                if (retuned && v.stage == kEnvSustain && v.amp == c.sustain)
+                {
+                    v.until = kControlFrames;
+                    float lfo = v.lfoPhase + c.lfoStep;
+                    if (lfo >= 1.f)
+                        lfo -= 1.f;
+                    v.lfoPhase = lfo;
+                }
+                else
+                {
+                    controlVoice(v, frame, c);
+                    ++v.until;
+                    retuned = true;
+                }
+            }
+            else
+            {
+                controlVoice(v, frame, c);
+                ++v.until;
+            }
         }
         uint32_t remain = v.until;
         if (remain > nframes - i)
@@ -2057,6 +2138,15 @@ KERF_NOINLINE void generalBlock(Voice& v, const VoiceId& id, const Frame& frame,
             ++i;
         }
     }
+}
+
+template <bool Lowpass>
+KERF_INLINE void generalBlock(Voice& v, const VoiceId& id, const Frame& frame, const SampleCoeffs& c, float* left,
+                              float* right, uint32_t nframes, bool reportEnds, EndEvent* ends, uint32_t* endCount)
+{
+    if (staticTuneBlock(frame, c))
+        return generalBlockInner<Lowpass, true>(v, id, frame, c, left, right, nframes, reportEnds, ends, endCount);
+    return generalBlockInner<Lowpass, false>(v, id, frame, c, left, right, nframes, reportEnds, ends, endCount);
 }
 #endif
 

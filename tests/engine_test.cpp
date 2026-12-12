@@ -307,6 +307,55 @@ int main(int argc, char** argv)
     checkUniform("uniform square bp", 1, 1, 1, kerf::kEnvSustain, 0.55f);
     checkUniform("uniform saw hp", 0, 1, 2, kerf::kEnvRelease, 0.0005f);
     checkUniform("uniform tri notch", 2, 2, 3, kerf::kEnvDecay, 0.95f);
+    // A retune skip must re-sync on the first retune of a new-coefficients call: uniform-stride calls with a
+    // pitch-bend step between them have to match per-sample frames bit for bit, at every block size. The
+    // static scene (no glide, LFO amounts at zero) is the one that takes the skip on AArch32.
+    auto checkBendStep = [&](const char* label, int w1, int w2, int mode, uint32_t span) {
+        kerf::Voice voice{};
+        kerf::VoiceId id{};
+        prime(voice, id, 48, 0.9f, kerf::kEnvSustain, 0.55f);
+        kerf::Frame before = musical(w1, w2);
+        before.glideCoeff = 0.f;
+        before.lfoPitch = 0.f;
+        before.lfoFilter = 0.f;
+        before.bend = 0.f;
+        before.mLp = mode == 0 ? 1.f : 0.f;
+        before.mBp = mode == 1 ? 1.f : 0.f;
+        before.mHp = mode == 2 ? 1.f : 0.f;
+        before.mNotch = mode == 3 ? 1.f : 0.f;
+        kerf::Frame after = before;
+        after.bend = 2.f;
+        // Enough blocks a side (boost snaps after ~55 frames) that boost and gains settle into the sustain
+        // kernels well before the step, so the second half takes the retune skip (if any) with new coefficients
+        // on every block size.
+        const int kSide = 64 / static_cast<int>(span) + 2;
+        std::vector<kerf::Frame> fb(span, before), fa(span, after);
+        kerf::Voice vu = voice, vp = voice;
+        std::vector<float> lu(2 * kSide * span, 0.f), ru(2 * kSide * span, 0.f);
+        std::vector<float> lp(2 * kSide * span, 0.f), rp(2 * kSide * span, 0.f);
+        for (int b = 0; b < 2 * kSide; ++b)
+        {
+            const kerf::Frame& f = b < kSide ? before : after;
+            const std::vector<kerf::Frame>& fs = b < kSide ? fb : fa;
+            kerf::renderVoice(kerf::nativeKernel(), vu, id, false, &f, span, 44100.f, lu.data() + b * span,
+                              ru.data() + b * span, nullptr, nullptr, 0);
+            kerf::renderVoice(kerf::nativeKernel(), vp, id, false, fs.data(), span, 44100.f, lp.data() + b * span,
+                              rp.data() + b * span, nullptr, nullptr, 1);
+        }
+        ok = sameBits(lu, lp, label) && ok;
+        ok = sameBits(ru, rp, label) && ok;
+        if (! sameVoice(vu, vp))
+        {
+            std::fprintf(stderr, "%s: voice state diverged\n", label);
+            ok = false;
+        }
+    };
+    checkBendStep("bend square lp 64", 1, 1, 0, 64);
+    checkBendStep("bend square lp 37", 1, 1, 0, 37);
+    checkBendStep("bend square lp 16", 1, 1, 0, 16);
+    checkBendStep("bend square lp 1", 1, 1, 0, 1);
+    checkBendStep("bend saw lp 37", 0, 0, 0, 37);
+    checkBendStep("bend square bp 37", 1, 1, 1, 37);
     ok = scenario("saw", 0, 0, false) && ok;
     ok = scenario("square", 1, 1, false) && ok;
     ok = scenario("triangle", 2, 2, false) && ok;
