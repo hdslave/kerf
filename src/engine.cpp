@@ -872,6 +872,23 @@ KERF_INLINE bool staticTuneBlock(const Voice& v, const Frame& frame, const Sampl
     return (glide | offset | decay) == 0 && (step == 0 || (pitch == 0 && filt == 0));
 }
 
+// With tuning parked, retain the LFO's exact rounded phase
+// for later modulation, including a tick at the start of a partial period.
+KERF_INLINE uint32_t advanceParkedLfo(Voice& v, float step, uint32_t frames)
+{
+    uint32_t until = 0;
+    float lfo = v.lfoPhase;
+    do
+    {
+        lfo += step;
+        if (lfo >= 1.f)
+            lfo -= 1.f;
+        until += kControlFrames;
+    } while (until < frames);
+    v.lfoPhase = lfo;
+    return until;
+}
+
 // Dedicated hot-path kernel for settled Sustain (amp == sustain, boost == c.boost): fused Stage A+B+C quiet loop
 // keeps all constants and state register-resident with zero inner-loop spills, exiting to C++ only on rare BLEP edges.
 template <bool StaticTune>
@@ -899,19 +916,7 @@ KERF_NOINLINE uint32_t squareSustainSettledInner(Voice& v, const Frame& frame, c
                 // reconnecting modulation always sees the right phase.
                 if (c.parked)
                 {
-                    // Group stationary periods into one run. The LFO still
-                    // takes one rounded step per tick, including a partial
-                    // last period. Its countdown is restored on exit.
-                    until = 0;
-                    float lfo = v.lfoPhase;
-                    do
-                    {
-                        lfo += c.lfoStep;
-                        if (lfo >= 1.f)
-                            lfo -= 1.f;
-                        until += kControlFrames;
-                    } while (until < leftFrames);
-                    v.lfoPhase = lfo;
+                    until = advanceParkedLfo(v, c.lfoStep, leftFrames);
                 }
                 else
                 {
@@ -1901,6 +1906,12 @@ KERF_NOINLINE float32x4_t waveEdge4(uint32_t phase, uint32_t step, uint32_t pw, 
     return vld1q_f32(out);
 }
 
+// Match the scalar phase accumulator modulo 2^32 in every lane.
+KERF_INLINE uint32x4_t phases4(uint32_t phase, uint32_t step)
+{
+    return vmlaq_u32(vdupq_n_u32(phase), uint32x4_t{0, 1, 2, 3}, vdupq_n_u32(step));
+}
+
 KERF_INLINE float32x4_t oscWave4(int wave, uint32_t phase, uint32_t step, uint32_t pw, float gain)
 {
     const uint32_t nextP4 = phase + (step << 2);
@@ -1909,7 +1920,7 @@ KERF_INLINE float32x4_t oscWave4(int wave, uint32_t phase, uint32_t step, uint32
     {
         if (__builtin_expect((nextP4 & 0x7fffffffu) >= fiveStep, 1))
         {
-            const uint32x4_t p4 = {phase, phase + step, phase + step * 2u, phase + step * 3u};
+            const uint32x4_t p4 = phases4(phase, step);
             const float32x4_t t = vcvtq_n_f32_u32(p4, 32);
             const float32x4_t tri =
                 vsubq_f32(vmulq_n_f32(vabsq_f32(vsubq_f32(t, vdupq_n_f32(0.5f))), 4.f), vdupq_n_f32(1.f));
@@ -1926,7 +1937,7 @@ KERF_INLINE float32x4_t oscWave4(int wave, uint32_t phase, uint32_t step, uint32
     // Saw (wave == 0)
     if (__builtin_expect(nextP4 >= fiveStep, 1))
     {
-        const uint32x4_t p4 = {phase, phase + step, phase + step * 2u, phase + step * 3u};
+        const uint32x4_t p4 = phases4(phase, step);
         const float32x4_t t = vcvtq_n_f32_u32(p4, 32);
         return vmulq_n_f32(vsubq_f32(vaddq_f32(t, t), vdupq_n_f32(1.f)), gain);
     }
@@ -1986,11 +1997,10 @@ KERF_NOINLINE void generalBlockInner(Voice& v, const VoiceId& id, const Frame& f
                 // amp can only affect tuning through a linked filter envelope.
                 if (c.parked && (c.filtEnvOct == 0.f || (v.stage == kEnvSustain && v.amp == c.sustain)))
                 {
-                    v.until = kControlFrames;
-                    float lfo = v.lfoPhase + c.lfoStep;
-                    if (lfo >= 1.f)
-                        lfo -= 1.f;
-                    v.lfoPhase = lfo;
+                    // Only an exact sustain can span ticks without a stage
+                    // change. Otherwise advance just the current tick.
+                    const bool settled = v.stage == kEnvSustain && v.amp == c.sustain;
+                    v.until = advanceParkedLfo(v, c.lfoStep, settled ? nframes - i : 1);
                 }
                 else
                 {
@@ -2037,6 +2047,7 @@ KERF_NOINLINE void generalBlockInner(Voice& v, const VoiceId& id, const Frame& f
                                   (st == kEnvDecay || st == kEnvSustain) ? 1.f - c.decay : 1.f - v.fall;
             const float envAdd = st == kEnvAttack ? c.attack :
                                  (st == kEnvDecay || st == kEnvSustain) ? c.sustain * c.decay : 0.f;
+            const uint32_t first = i;
             while (i + 4 <= chunkEnd)
             {
                 const float a = vget_lane_f32(dEnvBoost, 0);
@@ -2076,6 +2087,8 @@ KERF_NOINLINE void generalBlockInner(Voice& v, const VoiceId& id, const Frame& f
 
                 register float32x4_t qDriven asm("q5") = vaddq_f32(vaddq_f32(o1, o2), subMix);
 
+                // Only the lane multiplies need low D registers. The clamp
+                // constants feed vdup and can use the entire register file.
                 asm("vmul.i32 %q[r], %q[r], %P[lcg][0]\n\t"
                     "vdup.32 q0, %P[lcg][1]\n\t"
                     "vadd.i32 %q[r], %q[r], q0\n\t"
@@ -2092,7 +2105,7 @@ KERF_NOINLINE void generalBlockInner(Voice& v, const VoiceId& id, const Frame& f
                     "vmin.f32 q0, q0, q7\n\t"
                     "vmls.f32 %q[x], %q[x], q0"
                     : [r] "+w"(qRng), [x] "+w"(qDriven)
-                    : [lcg] "t"(dLcg), [dr] "t"(dDrive), [w] "t"(dWarm), [cap] "t"(dCap)
+                    : [lcg] "t"(dLcg), [dr] "t"(dDrive), [w] "w"(dWarm), [cap] "w"(dCap)
                     : "q0", "q7");
 
                 // A moving resonance target changes only the post-filter gain.
@@ -2185,9 +2198,10 @@ KERF_NOINLINE void generalBlockInner(Voice& v, const VoiceId& id, const Frame& f
                 }
 
                 i += 4;
-                v.until -= 4;
             }
 
+            // Count only complete groups here. The scalar tail subtracts its own frames.
+            v.until -= i - first;
             v.phase1 = p1;
             v.phase2 = p2;
             v.phaseSub = ps;
@@ -2247,27 +2261,10 @@ KERF_INLINE float32x4_t ramp4(Ramp& r)
     return vld1q_f32(values);
 }
 
-// Pulse width can cross a phase in the middle of a group. Test each lane against its
-// own width, then use the usual polynomial for the rare group that touches an edge.
-KERF_NOINLINE float32x4_t movingWave4(int wave, uint32_t phase, uint32_t step, uint32x4_t widths)
+// Only groups near an edge need the lane-specific widths and polynomial.
+KERF_NOINLINE float32x4_t movingEdge4(uint32_t phase, uint32_t step, uint32x4_t widths)
 {
-    if (wave != 1)
-        return oscWave4(wave, phase, step, 0, 1.f);
-    // Even a moving duty cycle is often far from every sample in the group.
-    // The wrap test still applies to the fixed rising edge.
-    const uint32_t next = phase + 4u * step;
-    const uint32_t five = 5u * step;
-    const auto lo = vmin_u32(vget_low_u32(widths), vget_high_u32(widths));
-    const auto hi = vmax_u32(vget_low_u32(widths), vget_high_u32(widths));
-    if (next >= five)
-    {
-        if (next < vget_lane_u32(vpmin_u32(lo, lo), 0))
-            return vdupq_n_f32(1.f);
-        if (next - five >= vget_lane_u32(vpmax_u32(hi, hi), 0))
-            return vdupq_n_f32(-1.f);
-    }
-    const uint32x4_t lanes = {0, 1, 2, 3};
-    const auto phases = vmlaq_n_u32(vdupq_n_u32(phase), lanes, step);
+    const auto phases = phases4(phase, step);
     const uint32x4_t ahead = vaddq_u32(phases, vdupq_n_u32(step));
     const uint32x4_t edge = vcltq_u32(vminq_u32(ahead, vsubq_u32(ahead, widths)), vdupq_n_u32(2 * step));
     const auto either = vorr_u32(vget_high_u32(edge), vget_low_u32(edge));
@@ -2282,6 +2279,32 @@ KERF_NOINLINE float32x4_t movingWave4(int wave, uint32_t phase, uint32_t step, u
         phase += step;
     }
     return vld1q_f32(values);
+}
+
+KERF_NOINLINE float32x4_t movingNonPulse4(int wave, uint32_t phase, uint32_t step)
+{
+    return oscWave4(wave, phase, step, 0, 1.f);
+}
+
+// Keep the common square plateau test inline for both oscillators.
+KERF_INLINE float32x4_t movingWave4(int wave, uint32_t phase, uint32_t step, uint32x4_t widths)
+{
+    if (wave != 1)
+        return movingNonPulse4(wave, phase, step);
+    // Even a moving duty cycle is often far from every sample in the group.
+    // The wrap test still applies to the fixed rising edge.
+    const uint32_t next = phase + 4u * step;
+    const uint32_t five = 5u * step;
+    const auto lo = vmin_u32(vget_low_u32(widths), vget_high_u32(widths));
+    const auto hi = vmax_u32(vget_low_u32(widths), vget_high_u32(widths));
+    if (next >= five)
+    {
+        if (next < vget_lane_u32(vpmin_u32(lo, lo), 0))
+            return vdupq_n_f32(1.f);
+        if (next - five >= vget_lane_u32(vpmax_u32(hi, hi), 0))
+            return vdupq_n_f32(-1.f);
+    }
+    return movingEdge4(phase, step, widths);
 }
 
 // A source ramp changes the oscillator gains or the clipper on every sample. The

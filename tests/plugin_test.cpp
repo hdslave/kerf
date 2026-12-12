@@ -621,6 +621,29 @@ void checkScreen()
     check(panelHost.rescans == 1, "rescan after a backlog of taps");
     for (int n : gestures.open)
         check(n == 0, "panel gestures balance");
+
+    // A silent callback must stay awake to finish a rejected edit, even
+    // after the audio thread has picked up the new parameter value.
+    Instance retry;
+    const auto* quiet = retry.p;
+    auto* panel = static_cast<const sixteen_plugin_screen_t*>(quiet->get_extension(quiet, SIXTEEN_EXT_SCREEN));
+    check(panel && quiet->activate(quiet, 44100, 1, 64) && quiet->start_processing(quiet), "activate quiet panel");
+    panel->on_open(quiet, w, h);
+    Gestures pending;
+    block.in_events = nullptr;
+    block.out_events = &pending.out;
+    check(quiet->process(quiet, &block) == CLAP_PROCESS_SLEEP, "idle before edit");
+    check(panel->selector_turn(quiet, 1), "queue waveform edit");
+    pending.room = 1;
+    check(quiet->process(quiet, &block) == CLAP_PROCESS_CONTINUE && pending.open[synthIndex(kOsc1)] == 1,
+          "retry after gesture begin");
+    pending.room = 2;
+    check(quiet->process(quiet, &block) == CLAP_PROCESS_SLEEP && pending.values == 1 &&
+              pending.last[synthIndex(kOsc1)] == retry.value(kOsc1) && pending.ended[synthIndex(kOsc1)] == 1,
+          "deliver value and end before sleep");
+    panel->on_close(quiet);
+    quiet->stop_processing(quiet);
+    quiet->deactivate(quiet);
 }
 
 struct Render

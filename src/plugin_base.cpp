@@ -376,8 +376,28 @@ struct Glue
         auto& s = self(p);
         // Most callbacks have no screen or preset edits pending. Keep the
         // queue drain and parameter scan off that path.
-        const bool sent = s.queueRead_.load(std::memory_order_relaxed) == s.queueWrite_.load(std::memory_order_acquire) ||
-                          s.sendScreenEdits(pr->out_events);
+        if (s.queueRead_.load(std::memory_order_relaxed) != s.queueWrite_.load(std::memory_order_acquire))
+            return processEdits(s, pr);
+        if (s.editsPending_.load(std::memory_order_relaxed))
+            return processPreset(s, pr);
+        return s.onProcess(pr);
+    }
+
+#if defined(__GNUC__)
+    __attribute__((noinline))
+#endif
+    static clap_process_status processPreset(PluginBase& s, const clap_process_t* pr)
+    {
+        s.syncParams();
+        return s.onProcess(pr);
+    }
+
+#if defined(__GNUC__)
+    __attribute__((noinline))
+#endif
+    static clap_process_status processEdits(PluginBase& s, const clap_process_t* pr)
+    {
+        const bool sent = s.sendScreenEdits(pr->out_events);
         if (s.editsPending_.load(std::memory_order_relaxed))
             s.syncParams();
         const auto result = s.onProcess(pr);

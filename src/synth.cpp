@@ -405,7 +405,7 @@ const clap_plugin_descriptor_t kSynthDescriptor = {
     "",
     "",
     "",
-    "0.6.5",
+    "0.6.6",
     "Monophonic subtractive synthesizer laid out for ARM NEON",
     kSynthFeatures};
 
@@ -1169,6 +1169,9 @@ void applyLevel(float* dstL, float* dstR, uint32_t count, Ramp& level)
                            "=&w"(a), "=&w"(b), "=&w"(c), "=&w"(d)
                          : [g] "w"(vg)
                          : "q8", "q9", "q10", "q11", "cc", "memory");
+            // Skip the tail when the linear loop wrote every frame.
+            if (! groups && (count & 15u) == 0)
+                return;
             i = static_cast<uint32_t>(left - dstL);
             if (! groups)
                 break;
@@ -1364,9 +1367,12 @@ void Synth::render(float* left, float* right, uint32_t frames, uint32_t time, co
             clearAudio(left + written, n - written);
         }
         offset += n;
+        // Only another span needs updated pointers and event time.
+        if (offset == frames)
+            break;
         time += n;
         left += n;
-        if (voice_.stage == kEnvOff && offset < frames)
+        if (voice_.stage == kEnvOff)
         {
             advanceControls(frames - offset);
             sources_.advance(frames - offset);

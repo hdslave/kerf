@@ -351,11 +351,14 @@ int main(int argc, char** argv)
     // span can expire before a tuning tick. Changes during that gap must
     // reach the next tick, and the LFO must stay in phase while inaudible.
     for (int wave : {0, 1, 2})
-        for (float amount : {0.f, .6f})
+        for (auto [amount, changeMode] : {std::pair{0.f, false}, std::pair{.6f, false},
+                                         std::pair{0.f, true}, std::pair{.6f, true}})
         {
             kerf::Voice held{};
             kerf::VoiceId id{};
             prime(held, id, 57, .9f, kerf::kEnvSustain, .55f);
+            if (changeMode)
+                held.lfoPhase = .994f; // wrap within the first block of parked sustain
             kerf::Voice reference = held;
             kerf::Prepared block{};
             auto& f = block.frame;
@@ -373,12 +376,18 @@ int main(int argc, char** argv)
                     f.cutoffHz += 300.f;
                     block.valid = false;
                 }
+                // Exercise the other filter kernel across a partial final period.
+                if (changeMode && part == 6)
+                {
+                    f.mLp = 0.f;
+                    f.mBp = 1.f;
+                }
                 if (part == 10)
                 {
                     held.stage = reference.stage = kerf::kEnvRelease;
                     held.fall = reference.fall = .001f;
                 }
-                const unsigned n = part == 4 ? 7 : part == 5 ? 2 : 64;
+                const unsigned n = part == 4 ? 7 : part == 5 ? 2 : changeMode && part == 8 ? 37 : 64;
                 std::vector<float> actual(n, 123.f), expected(n);
                 std::vector<kerf::Frame> frames(n, f);
                 kerf::renderPrepared(held, id, block, n, 44100.f, actual.data(), nullptr, nullptr);
@@ -387,7 +396,8 @@ int main(int argc, char** argv)
                                   expected.data(), expected.data(), nullptr, nullptr, 1);
                 if (! sameBits(actual, expected, "prepared tuning") || ! sameVoice(held, reference))
                 {
-                    std::fprintf(stderr, "prepared tuning diverged at wave %d part %u\n", wave, part);
+                    std::fprintf(stderr, "prepared tuning diverged at wave %d, mode change %d, part %u\n",
+                                 wave, changeMode, part);
                     ok = false;
                     break;
                 }

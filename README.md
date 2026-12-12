@@ -1,4 +1,4 @@
-# hdslave Kerf 0.6.5
+# hdslave Kerf 0.6.6
 
 A monophonic subtractive synthesizer for the Pioneer DJ TORAIZ SP-16, built to [sp16plugins](https://github.com/hdslave/sp16plugins) SPEC 0.2. The CLAP id is `com.hdslave.kerf` and the file is `Kerf.clap`. Both are permanent once a project has saved them. Kerf is a working name.
 
@@ -149,6 +149,21 @@ State version 1 keeps the CLAP id, filename, existing preset keys, first 34 para
 
 The counts cover complete CLAP process calls with events, using GCC 11.4 and `qemu-arm -cpu cortex-a9` at 44.1 kHz. Each block contains 64 frames except for a short final block where needed. Hardware timing and listening still need a physical SP-16 check.
 
+**0.6.6 compared with 0.6.5.** All 848 reference renders matched bit for bit. Each of the 166,332 measured calls across 182 workloads used fewer guest instructions than in both 0.6.5 and 0.6.4. This includes all 14,259 calls that had become more expensive in 0.6.5. The total fell from 788,083,821 to 737,361,279 (6.44%). The busiest call, with overlapping notes and multiple control changes, fell from 16,361 to 15,769. The classic phrase peak fell from 8,277 to 8,021.
+
+Kerf now builds four oscillator phases together and tests for a flat part of the pulse before doing any edge correction. With static tuning and the amplitude exactly at sustain, the general oscillator path can process several tuning periods together. The LFO still advances once per 16 frames in the original order. A callback without pending edits goes straight to audio processing.
+
+The modeled L1 counts below were identical on both guest stack layouts. The model warms calls 48–127 and measures call 128. Each arrow goes from 0.6.5 to 0.6.6.
+
+| Workload | Instructions | Distinct data lines | L1 data misses | L1 instruction misses |
+| --- | ---: | ---: | ---: | ---: |
+| Held square bass | 2,108 → 2,071 | 69 → 69 | 0 → 0 | 0 → 0 |
+| Cutoff moved 7 samples earlier | 5,918 → 5,855 | 96 → 96 | 5 → 5 | 39 → 39 |
+| Cutoff moved 32 or 160 samples earlier | 5,918 → 5,855 | 96 → 96 | 0 → 0 | 0 → 0 |
+| Band-pass | 4,884 → 4,133 | 72 → 71 | 0 → 0 | 0 → 0 |
+| Saw lead | 4,974 → 4,576 | 76 → 74 | 0 → 0 | 0 → 0 |
+| Triangle | 5,300 → 4,975 | 78 → 76 | 0 → 0 | 0 → 0 |
+
 **0.6.5 compared with 0.6.4.** The 848 reference renders matched bit for bit. Across 182 timed workloads and 166,332 calls, total guest instructions fell 0.41%, from 791,351,406 to 788,083,821. The highest count fell from 16,432 to 16,361. Some calls cost more, including the classic phrase peak of 8,277 versus 8,259. Separate tests exercise channel and held-note expression, host event limits and sustain automation. All 216 comparisons of randomized note and automation sequences matched across block sizes in 0.6.5.
 
 | Workload | Retune branch `b9f28d0` | 0.2.0 | 0.3.0 | 0.4.0 | 0.5.0 | 0.6.0 | 0.6.1 | Reduction from 0.6.0 |
@@ -199,6 +214,7 @@ The L1 model uses separate 32 KiB four-way caches with 32-byte lines. The table 
 | 0.6.3 | `f876e4195b3d233bdb9765ee7de3b49116a03a24fe6cc36651a8325e48e9b408` |
 | 0.6.4 | `76c3d39040011ac39093bccf308365ea59c5cfdfb43cf422c69689ab061abe2c` |
 | 0.6.5 | `96fd53322df8a72f68f1d8daa69e95ccab343d855546bfdb4f2cd0ff371f8487` |
+| 0.6.6 | `49a24dc0f01b53c613e3f60143ca520b73df0dca62ac5ff00ddd525ed34f0710` |
 
 The separate voice benchmark returns `0661c22c`, `e38ae5f8` and `738c3908` after 1, 100 and 200 blocks. The ARM plug-in test checks all seventeen preset fingerprints. Desktop and unit tests cover block splits, output bounds, note ends, automation, live preset changes and state recall.
 
