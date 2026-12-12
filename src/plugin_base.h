@@ -84,6 +84,8 @@ class PluginBase
     // Parameters by index into the table. Any thread.
     double value(uint32_t index) const { return values_[index].load(std::memory_order_relaxed); }
     const ParamInfo& param(uint32_t index) const { return def_.params[index]; }
+    const RemotePage& remotePage(uint32_t index) const { return def_.pages[index]; }
+    void suggestPage(uint32_t index) const; // [main] align the host encoders with a panel bank
     int indexOf(clap_id id) const
     {
         // Kerf's permanent ids start at one and follow the parameter table.
@@ -142,6 +144,7 @@ class PluginBase
     void syncParams();
     // Only main-thread edits need a scan. Host events are already applied on the audio thread.
     std::atomic<bool> editsPending_{false};
+    uint8_t queuedGestures_[2]{}; // [main] one-based parameter indices, at most both axes of a pad
     void sendScreenEdits(const clap_output_events_t* out); // [audio] reports the screen's edits to the host
     void setFromHost(uint32_t index, double value);
     double clamp(uint32_t index, double value) const;

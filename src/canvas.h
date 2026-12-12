@@ -28,14 +28,17 @@ class Canvas
     void setClip(const Rect& r) { clip_ = r.intersect({0, 0, w_, h_}); }
 
     void fill(const Rect& r, uint32_t argb);
+    void blit565(int x, int y, const uint16_t* row, int width);
     void outline(const Rect& r, uint32_t argb, int thickness = 2);
-    void line(int x0, int y0, int x1, int y1, uint32_t argb, int thickness = 2);
+    void line(int x0, int y0, int x1, int y1, uint32_t argb);
     void disc(int cx, int cy, int radius, uint32_t argb);
-    // Text in the template's own 5 x 7 pixel font, each font pixel drawn as scale x scale. Returns the x after it.
-    int text(int x, int y, const char* s, int scale, uint32_t argb);
-    static int textHeight(int scale) { return 7 * scale; }
+    enum Face { Label, Value, Display };
+    // Coordinates start at the cap line. Display is a digits-only face.
+    int text(int x, int y, const char* s, Face face, uint32_t argb, int tracking = 0);
+    static int textWidth(const char* s, Face face, int tracking = 0);
 
   private:
+    void pixel(int x, int y, uint32_t rgb, unsigned alpha);
     uint32_t* px_;
     int w_, h_, stride_;
     Rect clip_;

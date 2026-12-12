@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
+#include <utility>
 #include <vector>
 
 namespace
@@ -31,8 +32,11 @@ const clap_host_t host{CLAP_VERSION_INIT, nullptr, "kerf-test", "test", "", "1",
 
 struct Instance
 {
-    const clap_plugin_t* p = factory->create_plugin(factory, &host, "com.hdslave.kerf");
-    Instance() { check(p && p->init(p), "initialize Kerf"); }
+    const clap_plugin_t* p;
+    explicit Instance(const clap_host_t* owner = &host) : p(factory->create_plugin(factory, owner, "com.hdslave.kerf"))
+    {
+        check(p && p->init(p), "initialize Kerf");
+    }
     ~Instance() { p->destroy(p); }
     void preset(const char* key)
     {
@@ -246,6 +250,301 @@ struct Event
         return &v.header;
     }
 };
+
+struct PanelHost
+{
+    int dirties = 0, redraws = 0;
+    clap_id page = CLAP_INVALID_ID;
+    clap_host_t api = host;
+    PanelHost()
+    {
+        api.host_data = this;
+        api.get_extension = [](const clap_host_t*, const char* id) -> const void* {
+            static const clap_host_state_t state{
+                [](const clap_host_t* h) { ++static_cast<PanelHost*>(h->host_data)->dirties; }};
+            static const clap_host_remote_controls_t pages{
+                noop, [](const clap_host_t* h, clap_id page) { static_cast<PanelHost*>(h->host_data)->page = page; }};
+            static const sixteen_host_screen_t screen{
+                sizeof(screen), SIXTEEN_SCREEN_VERSION, [](const void* h) {
+                    ++static_cast<PanelHost*>(static_cast<const clap_host_t*>(h)->host_data)->redraws;
+                }};
+            if (!std::strcmp(id, CLAP_EXT_STATE))
+                return &state;
+            if (!std::strcmp(id, CLAP_EXT_REMOTE_CONTROLS))
+                return &pages;
+            if (!std::strcmp(id, SIXTEEN_EXT_SCREEN_HOST))
+                return &screen;
+            return nullptr;
+        };
+    }
+};
+
+// Exercise both host screen versions through the module, including host-visible edit gestures.
+void checkScreen()
+{
+    PanelHost panelHost;
+    Instance ins(&panelHost.api);
+    auto* p = ins.p;
+    auto* screen = static_cast<const sixteen_plugin_screen_t*>(p->get_extension(p, SIXTEEN_EXT_SCREEN));
+    auto* legacy = static_cast<const sixteen_plugin_screen_v1_t*>(p->get_extension(p, SIXTEEN_EXT_SCREEN_V1));
+    uint16_t w, h;
+    check(screen && legacy && screen->preferred_size(p, &w, &h) && w == 780 && h == 285, "panel size");
+    constexpr uint32_t guard = 0xdeadbeef;
+    constexpr uint16_t stride = 787;
+    std::vector<uint32_t> pixels(stride * (h + 1), guard);
+    sixteen_screen_surface_t s{sizeof s, SIXTEEN_SCREEN_VERSION, pixels.data(), w, h, stride, 0, 0};
+    sixteen_screen_rect_t dirty[16]{};
+    screen->on_open(p, w, h);
+    auto render = [&](bool full, uint32_t capacity = 16) { return screen->render(p, &s, full, dirty, capacity); };
+    auto verify = [&](uint32_t capacity, uint32_t expected) {
+        auto prior = pixels;
+        check(render(false, capacity) == expected, "dirty count");
+        for (int y = 0; y <= h; ++y)
+            for (int x = 0; x < stride; ++x)
+            {
+                const int i = y * stride + x;
+                if (y >= s.height || x >= s.width)
+                    check(pixels[i] == guard, "panel padding");
+                if (prior[i] == pixels[i])
+                    continue;
+                bool covered = false;
+                for (uint32_t j = 0; j < expected; ++j)
+                {
+                    const auto& r = dirty[j];
+                    covered |= x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
+                }
+                check(covered, "pixel outside dirty list");
+            }
+        auto result = pixels;
+        std::fill(pixels.begin(), pixels.end(), guard);
+        check(render(true) == 1 && result == pixels, "partial render matches fresh surface");
+        check(render(false) == 0 && result == pixels, "idle render");
+    };
+    verify(16, 1);
+    check(p->activate(p, 44100, 1, 64) && p->start_processing(p), "activate panel voice");
+    Event note{0, 0, 60};
+    Events notes;
+    notes.queue.push_back(note.make(0));
+    float left[64]{}, right[64]{};
+    float* channels[]{left, right};
+    clap_audio_buffer_t audio{};
+    audio.channel_count = 2;
+    audio.data32 = channels;
+    clap_process_t block{};
+    block.audio_outputs = &audio;
+    block.audio_outputs_count = 1;
+    block.frames_count = 64;
+    block.in_events = &notes.input;
+    check(p->process(p, &block) == CLAP_PROCESS_CONTINUE, "note lights the panel");
+    check(render(false) == 1 && dirty[0].width <= 90 && dirty[0].height <= 56, "voice indicator only");
+    p->reset(p);
+    verify(16, 1);
+    p->stop_processing(p);
+    p->deactivate(p);
+    check(screen->selector_push(p), "select oscillator 2");
+    verify(1, 1);
+    check(screen->selector_turn(p, 1) && ins.value(kOsc2) == 1 && ins.value(kOsc1) == 0, "turn selected wave");
+    verify(16, 1);
+    auto down = [&](int x, int y) { check(screen->touch(p, SIXTEEN_TOUCH_DOWN, x, y), "panel touch"); };
+    auto up = [&](int x, int y) { check(screen->touch(p, SIXTEEN_TOUCH_UP, x, y), "panel release"); };
+    down(70, 92);
+    up(70, 92);
+    check(ins.value(kOsc1) == 1, "wave tile");
+    verify(16, 2);
+    Event pulse{0, kPulse, .8};
+    Events events;
+    events.queue.push_back(pulse.make(0));
+    struct Gestures
+    {
+        double last[kSynthParamCount]{};
+        int open[kSynthParamCount]{}, ended[kSynthParamCount]{};
+        clap_output_events_t out{this, [](const clap_output_events_t* list, const clap_event_header_t* e) {
+            auto& g = *static_cast<Gestures*>(list->ctx);
+            if (e->type == CLAP_EVENT_PARAM_VALUE)
+            {
+                auto* v = reinterpret_cast<const clap_event_param_value_t*>(e);
+                check(v->param_id > 0 && v->param_id <= kSynthParamCount, "edit id");
+                g.last[v->param_id - 1] = v->value;
+            }
+            if (e->type == CLAP_EVENT_PARAM_GESTURE_BEGIN || e->type == CLAP_EVENT_PARAM_GESTURE_END)
+            {
+                const uint32_t i = reinterpret_cast<const clap_event_param_gesture_t*>(e)->param_id - 1;
+                check(i < kSynthParamCount, "gesture id");
+                if (e->type == CLAP_EVENT_PARAM_GESTURE_BEGIN)
+                    check(++g.open[i] == 1, "duplicate begin");
+                else
+                {
+                    check(--g.open[i] == 0, "unmatched end");
+                    ++g.ended[i];
+                }
+            }
+            return true;
+        }};
+    } gestures;
+    ins.params()->flush(p, &events.input, &gestures.out);
+    verify(16, 2);
+    down(456, 76);
+    check(ins.value(kMode) == 3, "notch button");
+    verify(16, 2);
+    down(330, 138);
+    verify(16, 1);
+    check(screen->touch(p, SIXTEEN_TOUCH_MOVE, -12, 390) && ins.value(kCutoff) == 0 &&
+          ins.value(kResonance) == 0, "captured pad clamps beyond canvas");
+    up(1000, -100);
+    check(ins.value(kCutoff) == 1 && ins.value(kResonance) == 1, "pad endpoints");
+    verify(16, 1);
+    down(611, 23);
+    check(ins.value(kLevel) == -12, "level down has no jump");
+    up(651, 23);
+    check(ins.value(kLevel) == 1.5, "level scrub");
+    for (int i = 0; i < 4; ++i)
+    {
+        const int x = 530 + 68 * i;
+        const double old = ins.value(kAttack + i);
+        down(x, 213);
+        up(x, 197);
+        check(std::abs(ins.value(kAttack + i) - old - .1) < 1.e-6, "ADSR drag");
+    }
+    down(537, 255);
+    up(537, 215);
+    down(680, 255);
+    up(680, 215);
+    check(std::abs(ins.value(kFilterEnv) - .85) < 1.e-6 &&
+          std::abs(ins.value(kLfoPitch) - .58) < 1.e-6, "modulation drag");
+    auto before = pixels;
+    check(render(true, 0) == 0 && pixels == before, "defer paint without rectangle capacity");
+    verify(16, 1);
+    // The graph follows the parameters. Grab the displaced sustain node, then
+    // keep control of the stage as its point moves.
+    down(704, 122);
+    up(714, 138);
+    check(std::abs(ins.value(kSustain) - .65) < 1.e-6, "envelope handle capture");
+    down(301, 165);
+    screen->on_close(p);
+    check(!screen->touch(p, SIXTEEN_TOUCH_MOVE, 10, 10), "close cancels drag");
+    for (auto size : {std::pair{710, 250}, {380, 190}, {128, 84}, {32, 32}})
+    {
+        s.width = size.first;
+        s.height = size.second;
+        std::fill(pixels.begin(), pixels.end(), guard);
+        screen->on_open(p, s.width, s.height);
+        verify(16, 1);
+        down(s.width == 710 ? 305 : s.width - 20, s.height / 2);
+        verify(16, 1);
+    }
+    screen->on_close(p);
+    ins.params()->flush(p, nullptr, &gestures.out);
+    for (int n : gestures.open)
+        check(n == 0, "gesture left open on close or resize");
+    check(gestures.ended[synthIndex(kCutoff)] == 6 && gestures.ended[synthIndex(kResonance)] == 6,
+          "matched gestures for both pad axes");
+    legacy->on_open(p);
+    sixteen_screen_surface_v1_t surface{pixels.data(), w, h, stride, 0};
+    check(legacy->render(p, &surface, true) && !legacy->render(p, &surface, false) &&
+          legacy->selector_push(p) && legacy->render(p, &surface, false), "legacy panel");
+    legacy->on_close(p);
+
+    s.width = w;
+    s.height = h;
+    screen->on_open(p, w, h);
+    verify(16, 1);
+    auto move = [&](int x, int y) { check(screen->touch(p, SIXTEEN_TOUCH_MOVE, x, y), "move control"); };
+    const int dirtyBefore = panelHost.dirties;
+    const double originalMix = ins.value(kMix1);
+    down(76, 112);
+    move(78, 109);
+    screen->on_close(p);
+    check(ins.value(kOsc1) == 1 && ins.value(kMix1) == originalMix && panelHost.dirties == dirtyBefore,
+          "interrupted tap has no side effects");
+    screen->on_open(p, w, h);
+    down(80, 110);
+    move(48, 112);
+    move(48, 160);
+    up(64, 160);
+    check(std::abs(ins.value(kMix1) - (originalMix - .2 + .0125)) < 1.e-6 && ins.value(kOsc1) == 1,
+          "axis lock and fine mix drag do not cycle the wave");
+    check(panelHost.dirties > dirtyBefore, "screen edit marks state dirty");
+    State saved;
+    saved.save(p);
+    Instance recalled;
+    saved.load(recalled.p);
+    check(recalled.value(kMix1) == ins.value(kMix1), "touch edit survives project recall");
+
+    down(310, 157);
+    up(490, 90);
+    down(235, 255);
+    move(262, 255); // already at maximum
+    up(246, 255);
+    check(std::abs(ins.value(kCutoff) - .9) < 1.e-6 && ins.value(kResonance) == 1,
+          "single-axis cutoff reverses from the limit without dead travel");
+    down(422, 255);
+    up(406, 255);
+    check(std::abs(ins.value(kResonance) - .9) < 1.e-6 && std::abs(ins.value(kCutoff) - .9) < 1.e-6,
+          "single-axis resonance leaves cutoff alone");
+    ins.params()->flush(p, nullptr, &gestures.out);
+
+    // Delay a flush longer than the reporting queue. The final values and both ENDs still arrive.
+    const int priorEnds = gestures.ended[synthIndex(kCutoff)];
+    down(310, 159);
+    for (int i = 0; i < 350; ++i)
+        move(220 + i % 220, 120 + i % 96);
+    up(465, 126);
+    ins.params()->flush(p, nullptr, &gestures.out);
+    for (auto id : {kCutoff, kResonance})
+        check(gestures.ended[synthIndex(id)] == priorEnds + 1 &&
+              gestures.last[synthIndex(id)] == ins.value(id), "delayed XY flush");
+
+    auto* remote = static_cast<const clap_plugin_remote_controls_t*>(p->get_extension(p, CLAP_EXT_REMOTE_CONTROLS));
+    check(remote && remote->count(p) == 9, "encoder banks");
+    down(462, 25);
+    verify(16, 1);
+    bool visited[kSynthParamCount]{};
+    for (uint32_t bank = 0; bank < remote->count(p); ++bank)
+    {
+        clap_remote_controls_page_t mapping{};
+        check(remote->get(p, bank, &mapping), "remote page");
+        down(45 + 85 * bank, 82);
+        check(panelHost.page == mapping.page_id, "touch suggests matching bank");
+        verify(16, bank == 0 ? 0 : 7);
+        for (uint32_t k = 0; k < 6; ++k)
+        {
+            const clap_id id = mapping.param_ids[k];
+            clap_param_info_t param{};
+            check(id > 0 && id <= kSynthParamCount && ins.params()->get_info(p, id - 1, &param), "card id");
+            const double old = ins.value(id);
+            const int x = 120 + 254 * (k % 3), y = 148 + 90 * (k / 3);
+            down(x, y);
+            up(x + (old == param.max_value ? -32 : 32), y);
+            check(ins.value(id) != old, "card updates the mapped control");
+            visited[id - 1] = true;
+            ins.params()->flush(p, nullptr, &gestures.out);
+            verify(16, id == kLevel ? 2 : 1);
+        }
+    }
+    for (bool touched : visited)
+        check(touched, "every parameter has a touch control");
+    const int redraws = panelHost.redraws;
+    Event interval{0, kOsc2Interval, -11};
+    events.queue = {interval.make(0)};
+    ins.params()->flush(p, &events.input, &gestures.out);
+    check(panelHost.redraws > redraws, "automation on next-note controls requests a panel update");
+    verify(16, 1);
+    down(120, 143);
+    move(110, 143);
+    check(screen->selector_turn(p, 1) && panelHost.page == 0, "bank wrap ends captured drag");
+    check(!screen->touch(p, SIXTEEN_TOUCH_UP, 110, 143), "no edit after bank switch");
+    verify(1, 1);
+    down(120, 143);
+    const double wave = ins.value(kOsc1);
+    up(121, 143);
+    check(ins.value(kOsc1) == (int(wave) + 1) % 3, "tap a stepped choice");
+    check(screen->selector_push(p) && panelHost.page == 0, "back to Play");
+    verify(16, 1);
+    screen->on_close(p);
+    ins.params()->flush(p, nullptr, &gestures.out);
+    for (int n : gestures.open)
+        check(n == 0, "panel gestures balance");
+}
 
 struct Render
 {
@@ -532,6 +831,7 @@ int main(int argc, char** argv)
     factory = static_cast<const clap_plugin_factory_t*>(entry->get_factory(CLAP_PLUGIN_FACTORY_ID));
     check(factory != nullptr, "factory");
     checkState();
+    checkScreen();
     checkControlSpans();
     checkArticulation();
     checkContour();

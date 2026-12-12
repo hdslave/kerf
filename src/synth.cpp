@@ -407,7 +407,7 @@ const clap_plugin_descriptor_t kSynthDescriptor = {
     "",
     "",
     "",
-    "0.6.1",
+    "0.6.4",
     "Monophonic subtractive synthesizer laid out for ARM NEON",
     kSynthFeatures};
 
@@ -521,6 +521,9 @@ void Synth::onParamChanged(uint32_t index, double v)
 {
     // PluginBase already rounded and clamped every stepped value.
     // The event slicer verifies the contiguous id layout at compile time.
+    // Edit also shows parameters that take effect on the next note.
+    if (hostScreen_)
+        screenChanged();
     const clap_id id = index + 1;
     switch (id)
     {
@@ -529,7 +532,6 @@ void Synth::onParamChanged(uint32_t index, double v)
         // the oscillator or filter coefficients, even partway into a tick.
         baseLevel_ = units::gain(v);
         targetRamp(level_, outputGain());
-        screenChanged();
         return;
     case kOsc2Interval:
         osc2Interval_ = static_cast<int>(v);
@@ -655,7 +657,6 @@ void Synth::onParamChanged(uint32_t index, double v)
         updateRate(id, static_cast<float>(v));
         break;
     }
-    screenChanged();
 }
 
 namespace

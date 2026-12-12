@@ -35,9 +35,14 @@ int PluginBase::findParam(clap_id id) const
 double PluginBase::clamp(uint32_t index, double v) const
 {
     const ParamInfo& p = def_.params[index];
-    if (! std::isfinite(v))
-        return p.def;
-    v = std::min(p.max, std::max(p.min, v));
+    // Ordered bounds also reject NaN and infinities. The usual host edit needs
+    // no separate finiteness test, even for next-note changes from the panel.
+    if (!(v >= p.min && v <= p.max))
+    {
+        if (!std::isfinite(v))
+            return p.def;
+        v = v < p.min ? p.min : p.max;
+    }
     return (p.flags & CLAP_PARAM_IS_STEPPED) ? std::round(v) : v;
 }
 
@@ -88,18 +93,55 @@ void PluginBase::setAllFromMain(const double* values)
     screenChanged();
 }
 
+void PluginBase::suggestPage(uint32_t index) const
+{
+    auto* ext = host_->get_extension(host_, CLAP_EXT_REMOTE_CONTROLS);
+    if (!ext)
+        ext = host_->get_extension(host_, CLAP_EXT_REMOTE_CONTROLS_COMPAT);
+    auto* pages = static_cast<const clap_host_remote_controls_t*>(ext);
+    if (pages && pages->suggest_page && index < def_.pageCount)
+        pages->suggest_page(host_, index); // page_id is the index in Glue::page
+}
+
 void PluginBase::editFromScreen(uint32_t index, double v, Gesture gesture)
 {
     v = clamp(index, v);
+    const bool changed = value(index) != v;
     values_[index].store(v, std::memory_order_relaxed); // heard from the next block on, shown at once
     editsPending_.store(true, std::memory_order_release);
     const uint32_t w = queueWrite_.load(std::memory_order_relaxed);
-    if (w - queueRead_.load(std::memory_order_acquire) < kQueueSize)
+    // A stalled host can fill the ring. Reserve an END for each queued BEGIN,
+    // dropping intermediate points before a gesture boundary. Never block the UI.
+    const uint32_t free = kQueueSize - (w - queueRead_.load(std::memory_order_acquire));
+    const uint32_t reserved = (queuedGestures_[0] != 0) + (queuedGestures_[1] != 0);
+    const auto key = static_cast<uint8_t>(index + 1);
+    bool report = free > reserved;
+    if (gesture == Gesture::Begin)
+    {
+        report = reserved < 2 && free >= reserved + 2;
+        if (report)
+            queuedGestures_[queuedGestures_[0] ? 1 : 0] = key;
+    }
+    else if (gesture == Gesture::End || gesture == Gesture::None)
+    {
+        auto& slot = queuedGestures_[queuedGestures_[0] == key ? 0 : 1];
+        report = slot == key && (gesture == Gesture::End || report);
+        if (report && gesture == Gesture::End)
+            slot = 0;
+    }
+    if (report)
     {
         queue_[w % kQueueSize] = {def_.params[index].id, v, gesture};
         queueWrite_.store(w + 1, std::memory_order_release);
     }
-    // else: the host has not called process or flush for a long while; the value is set, only its report is lost.
+    // DriftOS saves the plug-in state when it is marked dirty. A touch edit
+    // can arrive entirely through the screen extension, bypassing host controls.
+    if (changed)
+    {
+        auto* state = static_cast<const clap_host_state_t*>(host_->get_extension(host_, CLAP_EXT_STATE));
+        if (state && state->mark_dirty)
+            state->mark_dirty(host_);
+    }
     if (hostParams_ && hostParams_->request_flush)
         hostParams_->request_flush(host_); // the host then calls process or flush, which sends the queue
     // flush does not apply the value to the sound: a sleeping plug-in would hear it only at its next wake, and glide

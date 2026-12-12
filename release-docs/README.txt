@@ -1,11 +1,28 @@
-hdslave Kerf 0.6.1
+hdslave Kerf 0.6.4
 ==================
 
 A monophonic subtractive synthesizer for the SP-16 (CLAP id com.hdslave.kerf).
 
   Two oscillators (saw, square or triangle), a sub, noise, a drive and a resonant
-  multimode filter, with an envelope, glide and an LFO. Its own page: drag the pad
-  for cutoff and resonance, turn the big knob for oscillator 1.
+  multimode filter, with an envelope, glide and an LFO.
+
+  PLAY
+  Tap an oscillator to cycle its waveform. Drag it to adjust the mix. Push the
+  big knob to switch oscillators and turn it to change the marked waveform.
+
+  Tap LP, BP, HP or NT for low-pass, band-pass, high-pass or notch. Drag across
+  the graph for cutoff and up for resonance. Drag CUT or RES for one axis.
+  Drag a point on the amp envelope or its A, D, S or R field to shape the note.
+  F ENV controls filter envelope depth. LFO controls pitch depth. LEVEL sets gain.
+
+  EDIT
+  Tap a bank or turn the big knob to reach the six controls numbered K1 to K6.
+  Kerf asks the host to match that bank on the encoders. Press the big knob
+  or tap PLAY to return to the performance view.
+
+  Drag a value right or up to raise it. To make finer changes, start your drag
+  and move off its line until FINE lights up. Travel along the original direction
+  now has one eighth the effect. Tap a choice to cycle it or drag to step.
 
   The six encoders follow nine pages. Sound, Mix, Envelope and Motion keep their
   order. Drive puts Curve, Drive, Cutoff, Resonance, Sub and Level together.

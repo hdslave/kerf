@@ -1,8 +1,10 @@
-# hdslave Kerf 0.6.1
+# hdslave Kerf 0.6.4
 
 A monophonic subtractive synthesizer for the Pioneer DJ TORAIZ SP-16, built to [sp16plugins](https://github.com/hdslave/sp16plugins) SPEC 0.2. The CLAP id is `com.hdslave.kerf` and the file is `Kerf.clap`. Both are permanent once a project has saved them. Kerf is a working name.
 
 It is an original instrument. It is not a model of any commercial synthesizer.
+
+![Kerf on the SP-16 plug-in canvas with a held note, saw and square oscillators and the low-pass filter selected](docs/kerf-panel.png)
 
 ## What the core can actually do
 
@@ -94,7 +96,32 @@ The two intervals and tuning latch on the next fresh attack. For a chord change 
 | Contour | Filter decay | Filter env | Cutoff | Resonance | LFO phase | Note blend |
 | Harmony | Osc 2 interval | Detune | Osc 2 mix | Sub interval | Sub | Tuning |
 
-The page on the unit is the filter pad (cutoff across, resonance up), the envelope, and the voice light. The big knob steps oscillator 1 through saw, square and triangle.
+### Playing from the panel
+
+**Play** keeps the two oscillators, filter and amp envelope within reach on the 780 × 285 screen. The orange mark shows which oscillator the big knob controls. The voice light follows the note through its release.
+
+| Control | Gesture |
+| --- | --- |
+| OSC 1 / OSC 2 | Tap to cycle through saw, square and triangle. Drag the tile to set its mix. Push the big knob to switch oscillators without changing the sound. Turn it to step through waveforms. |
+| Filter | Tap LP, BP, HP or NT for low-pass, band-pass, high-pass or notch. Drag across the graph for cutoff and up for resonance. Drag CUT or RES below the graph to change just that axis. |
+| Amp envelope | Drag a point or its A, D, S or R field. The stage stays under your control until you lift your finger. |
+| F ENV / LFO | Drag to set filter envelope depth or LFO pitch depth. |
+| Level | Drag to change output gain. The strip shows the gain setting. |
+
+The graphs illustrate the settings. The filter cursor shows base cutoff and resonance before modulation. Smaller host canvases prioritize the filter pad and oscillator tiles.
+
+### Editing by touch
+
+![Kerf Edit view with the six Sound controls](docs/kerf-editor.png)
+
+Tap **Edit** to reach all 37 parameters. Each bank uses the six controls in the encoder table above. Kerf asks compatible hosts to select that bank for K1–K6. Tap the bank again if you changed the host's encoder page separately. Turn the big knob to browse banks. Press it or tap **Play** to return to the performance view and the Sound bank.
+
+- Drag right or up to increase a value. The first four pixels of motion determine the direction. The control stays selected if your finger crosses another field.
+- For **fine adjustment**, start a continuous drag, then move 36 pixels away from that line. While FINE is visible, the same travel makes one eighth of the change. Return to the original line for normal speed.
+- Tap an enumerated setting to cycle through its choices, or drag to step through them. Interval controls move in semitones.
+- Picking a bank leaves the sound untouched. Edits to the sound mark the plug-in state for the host to save.
+
+The UI thread paints only changed regions. The [Kerf logo](docs/kerf-logo.svg) and [optical disc artwork](docs/kerf-artwork.png) are built into the module. Below 780 pixels, the full panel uses a smaller disc and keeps the lettering at its original size. Neither layout needs runtime scaling or animation.
 
 ### Presets
 
@@ -164,6 +191,9 @@ The L1 model uses separate 32 KiB four-way caches with 32-byte lines. The table 
 | Harmony reference | `a452017369978a48fc498bb202fdf44f7dd906e9e69d48cfd30f2a9a3a11de4e` |
 | 0.6.0 | `5717c6a2ccd678f2e2e483dea827a34904b9e69de704f421f687ad9ed4b17aef` |
 | 0.6.1 | `11f3039401a7f2a6992ae4c4b7b4d1fa4e161a5f20e2d16d19000f8fdc6b2fc3` |
+| 0.6.2 | `3db34962f9a4f3c1bfeb5a68457463c0a26929109754547fc63bdc5cd2ddcbfb` |
+| 0.6.3 | `f876e4195b3d233bdb9765ee7de3b49116a03a24fe6cc36651a8325e48e9b408` |
+| 0.6.4 | `76c3d39040011ac39093bccf308365ea59c5cfdfb43cf422c69689ab061abe2c` |
 
 The separate voice benchmark returns `0661c22c`, `e38ae5f8` and `738c3908` after 1, 100 and 200 blocks. The ARM plug-in test checks all seventeen preset fingerprints. Desktop and unit tests cover block splits, output bounds, note ends, automation, live preset changes and state recall.
 
@@ -201,4 +231,4 @@ The design leaves out hard sync, unison stacks, a wavetable and changes to the a
 
 ## Licence
 
-MIT. `release-docs/LICENSES.txt` carries the notices for this code, the CLAP headers and `sixteen/screen.h`. The page uses the template's 5×7 font.
+Kerf's code is MIT licensed. The panel uses a small rasterized subset of Inter SemiBold under the SIL Open Font License 1.1. `release-docs/LICENSES.txt` includes its license and the notices for the code, CLAP headers and `sixteen/screen.h`. Maintainers can regenerate the glyphs with `tools/bake-panel-font.cpp` and FreeType and the header artwork with `tools/bake-panel-art.cpp` and an SVG-enabled build of Cairo. Neither library is required by the plug-in.

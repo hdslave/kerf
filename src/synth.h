@@ -82,6 +82,7 @@ class SynthScreen
     uint32_t paint(Canvas& c, bool full, sixteen_screen_rect_t* dirty, uint32_t maxDirty);
     bool touch(int32_t phase, int32_t x, int32_t y);
     bool selectorTurn(int32_t delta);
+    bool selectorPush();
 
     static const sixteen_plugin_screen_t kVersion2;
     static const sixteen_plugin_screen_v1_t kVersion1;
@@ -89,29 +90,39 @@ class SynthScreen
   private:
     enum Panel
     {
-        kPad,
-        kEnvelope,
-        kInfo,
-        kVoices,
-        kPanels
+        kBrand, kViews, kVoice, kVolume, kWave1, kWave2, kModes, kPad, kEnv, kMods,
+        kBanks, kCard1, kCard2, kCard3, kCard4, kCard5, kCard6, kPanels
     };
     struct View
     {
         double v[kSynthParamCount];
         uint32_t voices;
-        bool dragging;
+        SynthParam selected, drag;
+        int bank;
+        bool fine, pad;
+        double get(SynthParam id) const { return v[synthIndex(id)]; }
     };
+    enum class Axis { Pending, Horizontal, Vertical, Pad };
     bool differs(Panel panel, const View& a, const View& b) const;
     void draw(Canvas& c, Panel panel, const View& v);
-    void padValues(int32_t x, int32_t y, double& cutoff, double& resonance) const;
-    void endDrag();
+    Rect padArea() const;
+    SynthParam card(int slot) const;
+    void chooseBank(int bank);
+    void edit(SynthParam id, double v, PluginBase::Gesture gesture);
+    bool begin(int x, int y);
+    void move(int x, int y);
+    void endDrag(bool release = false);
 
     Synth& synth_;
     int width_ = 0, height_ = 0;
     Rect rect_[kPanels];
     View shown_{};
-    bool valid_ = false;
-    bool dragging_ = false;
+    bool valid_ = false, fullLayout_ = false;
+    int bank_ = -1, lastBank_ = 0; // -1 is the Play view
+    SynthParam selected_ = kOsc1, drag_{};
+    Axis axis_ = Axis::Pending;
+    bool started_ = false, fine_ = false;
+    int lastX_ = 0, lastY_ = 0;
 };
 
 class Synth final : public PluginBase
