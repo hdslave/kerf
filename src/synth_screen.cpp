@@ -373,6 +373,8 @@ void SynthScreen::open(int width, int height)
     }
     else
         rect_[kPad] = {0, 0, width, height};
+    if (bank_ >= 0)
+        synth_.suggestPage(bank_); // the host rebuilds its encoders on a track switch
     synth_.screenRendered();
 }
 
@@ -838,14 +840,13 @@ bool SynthScreen::selectorTurn(int32_t delta)
 {
     if (delta == 0)
         return false;
-    const int direction = delta > 0 ? 1 : -1;
     if (bank_ >= 0)
     {
-        chooseBank((bank_ + direction + bankCount) % bankCount);
+        chooseBank((bank_ + delta % bankCount + bankCount) % bankCount);
         return true;
     }
     const double now = synth_.value(synthIndex(selected_));
-    const double next = std::clamp(now + direction, 0., 2.);
+    const double next = std::clamp(now + delta, 0., 2.);
     if (next == now)
         return false;
     edit(selected_, next, PluginBase::Gesture::Single);

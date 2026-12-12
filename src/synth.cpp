@@ -382,10 +382,8 @@ bool held(uint32_t stage)
     return stage == kEnvAttack || stage == kEnvDecay || stage == kEnvSustain;
 }
 
-bool matches(const VoiceId& id, uint32_t stage, int port, int channel, int key, int noteId)
+bool matches(const VoiceId& id, int port, int channel, int key, int noteId)
 {
-    if (stage == kEnvOff)
-        return false;
     if (port >= 0 && id.port != port)
         return false;
     if (channel >= 0 && id.channel != channel)
@@ -407,7 +405,7 @@ const clap_plugin_descriptor_t kSynthDescriptor = {
     "",
     "",
     "",
-    "0.6.4",
+    "0.6.5",
     "Monophonic subtractive synthesizer laid out for ARM NEON",
     kSynthFeatures};
 
@@ -458,7 +456,6 @@ void Synth::onReset()
     level_.snap(outputGain());
     inputTrim_ = units::gain(value(synthIndex(kInputTrim)));
     velocityDepth_ = valueOf(kVelocityFilter) / kPressureOctaves;
-    velocityOffset_ = 0.f;
     mix1_ = valueOf(kMix1);
     mix2_ = valueOf(kMix2);
     sub_ = valueOf(kSub);
@@ -478,8 +475,8 @@ void Synth::onReset()
     mode_ = choice(valueOf(kMode), 4);
     sync_ = choice(valueOf(kLfoSync), 4);
     rate01_ = valueOf(kLfoRate);
-    channelBend_ = 0;
-    channelPressure_ = 0;
+    for (auto& channel : channels_)
+        channel = {};
     for (auto id : {kAttack, kDecay, kSustain, kRelease})
         updateRate(id, valueOf(id));
     updateGlide();
@@ -608,7 +605,7 @@ void Synth::onParamChanged(uint32_t index, double v)
         break;
     case kVelocityFilter:
         velocityDepth_ = static_cast<float>(v) / kPressureOctaves;
-        updateVelocityFilter();
+        updateChannelExpression();
         break;
     case kDrive:
         driveMix_ = static_cast<float>(v);
@@ -892,9 +889,8 @@ void Synth::retrigger(float targetSemi, bool keepPitch)
         voice_.currentSemi = targetSemi;
 }
 
-void Synth::adopt(const Held& note, bool retriggerNote)
+void Synth::adopt(const VoiceId& note, bool retriggerNote)
 {
-    prepared_.valid = false;
     // A fresh phrase has no previous signal. Connecting an occupied voice
     // uses the actual last output, including any partly finished blend.
     blendLeft_ = 0;
@@ -904,15 +900,8 @@ void Synth::adopt(const Held& note, bool retriggerNote)
         blendLeft_ = blendLength_;
         blendStep_ = 1.f / static_cast<float>(blendLength_);
     }
-    sounding_.port = note.port;
-    sounding_.channel = note.channel;
-    sounding_.key = note.key;
-    sounding_.noteId = note.noteId;
-    sounding_.order = note.order;
-    sounding_.velocity = note.velocity;
-    updateVelocityFilter();
-    sounding_.bend = 0.f;
-    sounding_.pressure = 0.f;
+    sounding_ = note;
+    updateChannelExpression();
     if (retriggerNote)
         retrigger(static_cast<float>(note.key - 69), held(voice_.stage) && glideCoeff_ != 0.f);
     else
@@ -921,7 +910,7 @@ void Synth::adopt(const Held& note, bool retriggerNote)
 
 void Synth::noteOn(const clap_event_note_t& n, const clap_output_events_t* out)
 {
-    if (n.key < 0 || n.key > 127)
+    if (n.port_index != 0 || n.channel < 0 || n.channel >= 16 || n.key < 0 || n.key > 127)
         return;
     // An interrupted release no longer owns a voice. Report its end before
     // adopting the new id, even if the new attack reuses the same key.
@@ -933,16 +922,12 @@ void Synth::noteOn(const clap_event_note_t& n, const clap_output_events_t* out)
         for (int i = 1; i < heldCount_; ++i)
             if (held_[i].order < held_[oldest].order)
                 oldest = i;
-        VoiceId gone{};
-        gone.port = held_[oldest].port;
-        gone.channel = held_[oldest].channel;
-        gone.key = held_[oldest].key;
-        gone.noteId = held_[oldest].noteId;
-        endVoice(gone, n.header.time, out);
+        endVoice(held_[oldest], n.header.time, out);
         held_[oldest] = held_[heldCount_ - 1];
         --heldCount_;
     }
-    Held& h = held_[heldCount_++];
+    VoiceId& h = held_[heldCount_++];
+    h = {};
     h.port = n.port_index;
     h.channel = n.channel;
     h.key = n.key;
@@ -955,14 +940,12 @@ void Synth::noteOn(const clap_event_note_t& n, const clap_output_events_t* out)
 
 void Synth::noteOff(const clap_event_note_t& n, bool choke, const clap_output_events_t* out)
 {
-    const bool soundingDropped = matches(sounding_, voice_.stage, n.port_index, n.channel, n.key, n.note_id);
+    const bool soundingDropped = voice_.stage != kEnvOff && matches(sounding_, n.port_index, n.channel, n.key, n.note_id);
     int kept = 0;
     for (int i = 0; i < heldCount_; ++i)
     {
-        const Held& h = held_[i];
-        const bool drop = (n.port_index < 0 || h.port == n.port_index) && (n.channel < 0 || h.channel == n.channel) &&
-                          (n.key < 0 || h.key == n.key) && (n.note_id < 0 || h.noteId == n.note_id);
-        if (! drop)
+        const VoiceId& h = held_[i];
+        if (! matches(h, n.port_index, n.channel, n.key, n.note_id))
         {
             held_[kept++] = h;
             continue;
@@ -970,14 +953,7 @@ void Synth::noteOff(const clap_event_note_t& n, bool choke, const clap_output_ev
         const bool ownsTail = soundingDropped && h.noteId == sounding_.noteId && h.key == sounding_.key &&
                               h.order == sounding_.order;
         if (! ownsTail)
-        {
-            VoiceId gone{};
-            gone.port = h.port;
-            gone.channel = h.channel;
-            gone.key = h.key;
-            gone.noteId = h.noteId;
-            endVoice(gone, n.header.time, out);
-        }
+            endVoice(h, n.header.time, out);
     }
     heldCount_ = kept;
     if (heldCount_ == 0)
@@ -1002,26 +978,39 @@ void Synth::noteOff(const clap_event_note_t& n, bool choke, const clap_output_ev
 
 void Synth::expression(const clap_event_note_expression_t& n)
 {
-    prepared_.valid = false;
     const bool tuning = n.expression_id == CLAP_NOTE_EXPRESSION_TUNING;
-    const bool pressure = n.expression_id == CLAP_NOTE_EXPRESSION_PRESSURE;
-    if (! tuning && ! pressure)
+    if ((! tuning && n.expression_id != CLAP_NOTE_EXPRESSION_PRESSURE) || ! std::isfinite(n.value) ||
+        n.port_index > 0 || n.channel >= 16 || n.channel < -1)
         return;
     const float v = static_cast<float>(n.value);
+    const auto apply = [&](auto& target) {
+        if (tuning)
+            target.bend = v;
+        else
+            target.pressure = std::clamp(v, 0.f, 1.f);
+    };
     if (n.note_id < 0 && n.key < 0)
     {
-        if (tuning)
-            channelBend_ = v;
+        // Channel expression persists across notes, even on an idle channel.
+        if (n.channel < 0)
+            for (auto& channel : channels_)
+                apply(channel);
         else
-            channelPressure_ = std::min(1.f, std::max(0.f, v));
+            apply(channels_[n.channel]);
+        if (n.channel < 0 || n.channel == sounding_.channel)
+            updateChannelExpression();
         return;
     }
-    if (! matches(sounding_, voice_.stage, n.port_index, n.channel, n.key, n.note_id))
-        return;
-    if (tuning)
-        sounding_.bend = v;
-    else
-        sounding_.pressure = std::min(1.f, std::max(0.f, v));
+    // A covered key can still receive poly pressure or tuning. The sounding
+    // copy also outlives the held stack during release.
+    for (int i = 0; i < heldCount_; ++i)
+        if (matches(held_[i], n.port_index, n.channel, n.key, n.note_id))
+            apply(held_[i]);
+    if (voice_.stage != kEnvOff && matches(sounding_, n.port_index, n.channel, n.key, n.note_id))
+    {
+        apply(sounding_);
+        prepared_.valid = false;
+    }
 }
 
 namespace
@@ -1276,8 +1265,6 @@ void Synth::render(float* left, float* right, uint32_t frames, uint32_t time, co
         f.decayStep = decayStep_;
         f.sustain = sustain_;
         f.glideCoeff = glideCoeff_;
-        f.bend = channelBend_;
-        f.pressure = channelPressure_ + velocityOffset_;
         f.mLp = mode_ == 0 ? 1.f : 0.f;
         f.mBp = mode_ == 1 ? 1.f : 0.f;
         f.mHp = mode_ == 2 ? 1.f : 0.f;

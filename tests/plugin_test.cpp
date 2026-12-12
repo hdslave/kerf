@@ -220,7 +220,7 @@ struct Event
     clap_id id;
     double value;
     clap_event_param_value_t v{};
-    clap_event_note_expression_t expr{};
+    clap_event_note_expression_t expr{{}, 0, -1, 0, 0, -1, 0.};
     clap_event_note_t note{};
     const clap_event_header_t* make(uint32_t offset)
     {
@@ -239,7 +239,6 @@ struct Event
         {
             expr.header = {sizeof expr, t, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_EXPRESSION, 0};
             expr.expression_id = id == 100 ? CLAP_NOTE_EXPRESSION_TUNING : CLAP_NOTE_EXPRESSION_PRESSURE;
-            expr.note_id = expr.key = -1;
             expr.value = value;
             return &expr.header;
         }
@@ -254,12 +253,21 @@ struct Event
 struct PanelHost
 {
     int dirties = 0, redraws = 0;
+    int flushes = 0, rescans = 0, callbacks = 0;
     clap_id page = CLAP_INVALID_ID;
     clap_host_t api = host;
     PanelHost()
     {
         api.host_data = this;
+        api.request_callback = [](const clap_host_t* h) { ++static_cast<PanelHost*>(h->host_data)->callbacks; };
         api.get_extension = [](const clap_host_t*, const char* id) -> const void* {
+            static const clap_host_params_t params{
+                [](const clap_host_t* h, clap_param_rescan_flags flags) {
+                    check(flags == CLAP_PARAM_RESCAN_VALUES, "only values changed");
+                    ++static_cast<PanelHost*>(h->host_data)->rescans;
+                },
+                nullptr,
+                [](const clap_host_t* h) { ++static_cast<PanelHost*>(h->host_data)->flushes; }};
             static const clap_host_state_t state{
                 [](const clap_host_t* h) { ++static_cast<PanelHost*>(h->host_data)->dirties; }};
             static const clap_host_remote_controls_t pages{
@@ -270,6 +278,8 @@ struct PanelHost
                 }};
             if (!std::strcmp(id, CLAP_EXT_STATE))
                 return &state;
+            if (!std::strcmp(id, CLAP_EXT_PARAMS))
+                return &params;
             if (!std::strcmp(id, CLAP_EXT_REMOTE_CONTROLS))
                 return &pages;
             if (!std::strcmp(id, SIXTEEN_EXT_SCREEN_HOST))
@@ -356,14 +366,20 @@ void checkScreen()
     events.queue.push_back(pulse.make(0));
     struct Gestures
     {
+        int room = 10000, values = 0;
         double last[kSynthParamCount]{};
         int open[kSynthParamCount]{}, ended[kSynthParamCount]{};
         clap_output_events_t out{this, [](const clap_output_events_t* list, const clap_event_header_t* e) {
             auto& g = *static_cast<Gestures*>(list->ctx);
+            if (! g.room)
+                return false;
+            --g.room;
             if (e->type == CLAP_EVENT_PARAM_VALUE)
             {
                 auto* v = reinterpret_cast<const clap_event_param_value_t*>(e);
                 check(v->param_id > 0 && v->param_id <= kSynthParamCount, "edit id");
+                check(g.open[v->param_id - 1] == 1, "value outside touch gesture");
+                ++g.values;
                 g.last[v->param_id - 1] = v->value;
             }
             if (e->type == CLAP_EVENT_PARAM_GESTURE_BEGIN || e->type == CLAP_EVENT_PARAM_GESTURE_END)
@@ -489,10 +505,51 @@ void checkScreen()
     for (int i = 0; i < 350; ++i)
         move(220 + i % 220, 120 + i % 96);
     up(465, 126);
+    gestures.room = 256;
     ins.params()->flush(p, nullptr, &gestures.out);
+    check(gestures.room == 250, "one begin, final value and end per axis");
     for (auto id : {kCutoff, kResonance})
         check(gestures.ended[synthIndex(id)] == priorEnds + 1 &&
               gestures.last[synthIndex(id)] == ins.value(id), "delayed XY flush");
+
+    // Refuse every event boundary in turn, including the middle of a tap.
+    const int previous = gestures.values;
+    down(314, 161);
+    up(386, 178);
+    down(70, 92);
+    up(70, 92);
+    const int flushes = panelHost.flushes;
+    for (int i = 0; i < 9; ++i)
+    {
+        gestures.room = 1;
+        ins.params()->flush(p, nullptr, &gestures.out);
+        check(! gestures.room, "partial flush resumed");
+        if (i < 8)
+            p->on_main_thread(p);
+    }
+    check(panelHost.callbacks == 8 && panelHost.flushes == flushes + 8, "retry from main thread after rejection");
+    check(gestures.values == previous + 3, "no repeated values after a refused event");
+    for (auto id : {kCutoff, kResonance, kOsc1})
+        check(! gestures.open[synthIndex(id)] && gestures.last[synthIndex(id)] == ins.value(id), "flush retry");
+
+    saved.save(p);
+    const double savedCutoff = ins.value(kCutoff);
+    const int beforeRestore = gestures.values;
+    for (int room : {0, 1})
+    {
+        down(310, 159);
+        if (! room)
+            up(465, 126);
+        gestures.room = room;
+        ins.params()->flush(p, nullptr, &gestures.out);
+        saved.load(p);
+        gestures.room = 10000;
+        ins.params()->flush(p, nullptr, &gestures.out);
+        check(gestures.values == beforeRestore && ins.value(kCutoff) == savedCutoff, "ignore superseded touches");
+        check(! screen->touch(p, SIXTEEN_TOUCH_UP, 461, 142), "restore cancels capture");
+        for (int n : gestures.open)
+            check(! n, "restore closes reported gestures");
+    }
 
     auto* remote = static_cast<const clap_plugin_remote_controls_t*>(p->get_extension(p, CLAP_EXT_REMOTE_CONTROLS));
     check(remote && remote->count(p) == 9, "encoder banks");
@@ -523,6 +580,15 @@ void checkScreen()
     }
     for (bool touched : visited)
         check(touched, "every parameter has a touch control");
+    screen->on_close(p);
+    panelHost.page = CLAP_INVALID_ID;
+    screen->on_open(p, w, h);
+    check(panelHost.page == 8, "restore encoder bank when returning to a track");
+    check(screen->selector_turn(p, -3) && panelHost.page == 5, "multiple backward detents");
+    check(screen->selector_turn(p, 12) && panelHost.page == 8, "multiple forward detents wrap");
+    check(screen->selector_turn(p, INT32_MIN) && panelHost.page == 6, "large backward turn");
+    check(screen->selector_turn(p, 2) && panelHost.page == 8, "return to tune");
+    verify(16, 1);
     const int redraws = panelHost.redraws;
     Event interval{0, kOsc2Interval, -11};
     events.queue = {interval.make(0)};
@@ -540,8 +606,19 @@ void checkScreen()
     check(ins.value(kOsc1) == (int(wave) + 1) % 3, "tap a stepped choice");
     check(screen->selector_push(p) && panelHost.page == 0, "back to Play");
     verify(16, 1);
+    screen->selector_turn(p, INT32_MIN);
+    check(ins.value(kOsc1) == 0 && screen->selector_turn(p, 2) && ins.value(kOsc1) == 2, "two waveform steps");
+    check(! screen->selector_turn(p, INT32_MAX) && ins.value(kOsc1) == 2, "waveform clamp");
+    // A stalled host can also miss more independent button presses than fit.
+    // A final rescan reconciles its cache only after the older gestures drain.
+    for (int i = 0; i < 101; ++i)
+        check(screen->selector_turn(p, i % 2 ? 1 : -1), "backlogged selector step");
+    p->on_main_thread(p);
+    check(! panelHost.rescans, "do not rescan ahead of queued changes");
     screen->on_close(p);
     ins.params()->flush(p, nullptr, &gestures.out);
+    p->on_main_thread(p);
+    check(panelHost.rescans == 1, "rescan after a backlog of taps");
     for (int n : gestures.open)
         check(n == 0, "panel gestures balance");
 }
@@ -794,6 +871,55 @@ void checkContour()
     check(mono.audio == play("rubber-bass", 37, false, false, 44100, hot).audio, "mono matches stereo");
 }
 
+void checkExpression()
+{
+    const auto run = [](std::vector<Event> edits) {
+        return play("square-bass", 64, false, false, 44100, edits).audio;
+    };
+    const auto dry = run({});
+    for (clap_id type : {100u, 101u})
+    {
+        Event e{128, type, .55};
+        const auto active = run({e});
+        check(active != dry, "audible channel expression");
+        e.expr.channel = -1;
+        check(run({e}) == active, "wildcard channel expression");
+        e.expr.port_index = 1;
+        check(run({e}) == dry, "ignore a different port");
+        e.expr.port_index = 0;
+        e.expr.channel = 15;
+        check(run({e}) == dry, "channel expression isolation");
+        Event start{181, 0, 52}, stop{712, 0, -52};
+        start.note.channel = stop.note.channel = 15;
+        const auto pending = run({e, start, stop});
+        e.at = start.at;
+        check(pending != run({start, stop}) && pending == run({start, e, stop}), "expression before note on");
+
+        // The phrase in play() covers 48 with 61 at 3888 and releases 61 at 4371.
+        e.expr.channel = 0;
+        e.expr.key = 48;
+        e.at = 4000;
+        Event resend = e;
+        resend.at = 4371;
+        check(run({e}) != dry && run({e}) == run({resend}), "expression updated while covered");
+        e.at = 3500;
+        check(run({e}) == run({e, resend}), "expression retained on return");
+        e.expr.note_id = 61;
+        check(run({e}) == dry, "note id and key must both match");
+    }
+}
+
+void checkSustain()
+{
+    for (auto patch : {"phase-pluck", "square-bass", "keys"})
+    {
+        const std::vector<Event> change{{0, kAttack, 0}, {0, kDecay, 0}, {512, kSustain, .692}};
+        const auto single = play(patch, 1, false, false, 44100, change);
+        for (uint32_t n : {4, 7, 37, 64})
+            check(single.audio == play(patch, n, false, false, 44100, change).audio, "sustain target rounding");
+    }
+}
+
 void checkHarmony()
 {
     // The sub can cross the four-lane edge limit before either main oscillator.
@@ -834,6 +960,8 @@ int main(int argc, char** argv)
     checkScreen();
     checkControlSpans();
     checkArticulation();
+    checkExpression();
+    checkSustain();
     checkContour();
     checkHarmony();
     // Recorded through the CLAP process entry point after the sound changes and before tuning for speed.

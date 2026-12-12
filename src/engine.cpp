@@ -174,6 +174,28 @@ KERF_INLINE float filterOut(float in, float& s1, float& s2, float a1, float a2, 
     return (((lp * mLp) + (bp * mBp)) + (hp * mHp)) + (notch * mNotch);
 }
 
+#if defined(__arm__) && ! defined(__aarch64__)
+// A four-sample group must stop smoothing on the exact sample that reaches
+// sustain. The rounded recurrence can otherwise move one ulp away again.
+// With keep >= 0.8, three updates retain over half the original distance.
+// Only inspect the last few ulps (or exceptionally fast decay rates).
+KERF_INLINE bool reachesSustain(float a, float target, float keep, float add)
+{
+    if (keep >= .8f && __builtin_fabsf(a - target) > 0x1p-20f)
+        return false;
+    for (int i = 0; i < 3; ++i)
+    {
+        const float next = a * keep + add;
+        if (next == a)
+            return false;
+        if (next == target)
+            return true;
+        a = next;
+    }
+    return false;
+}
+#endif
+
 KERF_INLINE void stepEnvelope(uint32_t& stage, float& amp, float attack, float decay, float sustain, float fall)
 {
     if (stage == kEnvAttack)
@@ -1277,6 +1299,12 @@ KERF_NOINLINE uint32_t squareBlock(Voice& v, const VoiceId& id, const Frame& fra
                             if (c.decay >= 0.2f || err * decFactor <= 0.00151f)
                                 break;
                         }
+                        else if constexpr (Expect == kEnvSustain)
+                        {
+                            const float a = vget_lane_f32(dEnvBoost, 0);
+                            if (a == sustain || reachesSustain(a, sustain, envKeep, envAdd))
+                                break;
+                        }
                         else if constexpr (Expect == kEnvRelease)
                         {
                             if (v.fall >= 0.2f || vget_lane_f32(dEnvBoost, 0) * relFactor <= 1.01e-6f)
@@ -1377,7 +1405,8 @@ KERF_NOINLINE uint32_t squareBlock(Voice& v, const VoiceId& id, const Frame& fra
                     }
                     else if constexpr (Expect == kEnvSustain)
                     {
-                        if (vget_lane_f32(dEnvBoost, 0) == sustain)
+                        const float a = vget_lane_f32(dEnvBoost, 0);
+                        if (a == sustain || reachesSustain(a, sustain, envKeep, envAdd))
                             break;
                     }
 
@@ -2001,40 +2030,34 @@ KERF_NOINLINE void generalBlockInner(Voice& v, const VoiceId& id, const Frame& f
             uint32_t p1 = v.phase1, p2 = v.phase2, ps = v.phaseSub;
             const uint32_t s1 = v.step1, s2 = v.step2, ss = v.stepSub;
 
+            // Only the scalar tail can change the envelope stage.
+            const uint32_t st = v.stage;
+            const bool ampSettled = st == kEnvSustain && v.amp == c.sustain;
+            const float envKeep = st == kEnvAttack ? 1.f - c.attack :
+                                  (st == kEnvDecay || st == kEnvSustain) ? 1.f - c.decay : 1.f - v.fall;
+            const float envAdd = st == kEnvAttack ? c.attack :
+                                 (st == kEnvDecay || st == kEnvSustain) ? c.sustain * c.decay : 0.f;
             while (i + 4 <= chunkEnd)
             {
-                const uint32_t st = v.stage;
                 const float a = vget_lane_f32(dEnvBoost, 0);
-                float envKeep, envAdd;
-                bool ampSettled = false;
                 if (st == kEnvSustain)
                 {
-                    ampSettled = (a == c.sustain);
-                    envKeep = 1.f - c.decay;
-                    envAdd = c.sustain * c.decay;
+                    if (! ampSettled && (a == c.sustain || reachesSustain(a, c.sustain, envKeep, envAdd)))
+                        break;
                 }
                 else if (st == kEnvAttack)
                 {
                     if (c.attack >= 0.2f || (1.f - a) * atkFactor <= 0.00101f)
                         break;
-                    envKeep = 1.f - c.attack;
-                    envAdd = c.attack;
                 }
                 else if (st == kEnvDecay)
                 {
                     const float err = a >= c.sustain ? a - c.sustain : c.sustain - a;
                     if (c.decay >= 0.2f || err * decFactor <= 0.00151f)
                         break;
-                    envKeep = 1.f - c.decay;
-                    envAdd = c.sustain * c.decay;
                 }
-                else
-                {
-                    if (v.fall >= 0.2f || a * relFactor <= 1.01e-6f)
-                        break;
-                    envKeep = 1.f - v.fall;
-                    envAdd = 0.f;
-                }
+                else if (v.fall >= 0.2f || a * relFactor <= 1.01e-6f)
+                    break;
 
                 const float32x4_t o1 = oscWave4(c.wave1, p1, s1, c.pwPhase, c.gain1);
                 const auto o2 = __builtin_expect(mute2, 0) ? vdupq_n_f32(0.f) : oscWave4(c.wave2, p2, s2, c.pwPhase, c.gain2);

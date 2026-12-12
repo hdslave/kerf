@@ -1,4 +1,4 @@
-# hdslave Kerf 0.6.4
+# hdslave Kerf 0.6.5
 
 A monophonic subtractive synthesizer for the Pioneer DJ TORAIZ SP-16, built to [sp16plugins](https://github.com/hdslave/sp16plugins) SPEC 0.2. The CLAP id is `com.hdslave.kerf` and the file is `Kerf.clap`. Both are permanent once a project has saved them. Kerf is a working name.
 
@@ -22,6 +22,8 @@ The choices below are the ones that spend those limits on a subtractive voice in
 - **The plug-in does not touch the floating-point control register.** NEON flushes subnormals on its own. DriftOS already sets flush-to-zero and default NaN on the audio thread. The scalar and NEON kernels were compared with those bits set.
 
 A new note takes priority. Releasing it brings back the last key still held. A choke fades in about a millisecond. If a new attack cuts short a release or choke, Kerf sends NOTE_END for the old note at the incoming attack. A choke for an unrelated key leaves the tail alone.
+
+Pitch bend and channel pressure follow the note’s MIDI channel. Each held note remembers its own tuning and pressure, including changes you make while a newer note is playing.
 
 ## The instrument
 
@@ -114,7 +116,7 @@ The graphs illustrate the settings. The filter cursor shows base cutoff and reso
 
 ![Kerf Edit view with the six Sound controls](docs/kerf-editor.png)
 
-Tap **Edit** to reach all 37 parameters. Each bank uses the six controls in the encoder table above. Kerf asks compatible hosts to select that bank for K1–K6. Tap the bank again if you changed the host's encoder page separately. Turn the big knob to browse banks. Press it or tap **Play** to return to the performance view and the Sound bank.
+Tap **Edit** to reach all 37 parameters. Each bank uses the six controls in the encoder table above. Kerf asks the host to select that bank for K1–K6 when you tap it or return to the track. If you changed the encoder page separately, tap the bank again to bring it back. Older DriftOS builds may require switching to **Play** and back to **Edit**. Turn the big knob to browse one bank per detent. Press it or tap **Play** to return to the performance view and the Sound bank.
 
 - Drag right or up to increase a value. The first four pixels of motion determine the direction. The control stays selected if your finger crosses another field.
 - For **fine adjustment**, start a continuous drag, then move 36 pixels away from that line. While FINE is visible, the same travel makes one eighth of the change. Return to the original line for normal speed.
@@ -146,6 +148,8 @@ State version 1 keeps the CLAP id, filename, existing preset keys, first 34 para
 ## Cost
 
 The counts cover complete CLAP process calls with events, using GCC 11.4 and `qemu-arm -cpu cortex-a9` at 44.1 kHz. Each block contains 64 frames except for a short final block where needed. Hardware timing and listening still need a physical SP-16 check.
+
+**0.6.5 compared with 0.6.4.** The 848 reference renders matched bit for bit. Across 182 timed workloads and 166,332 calls, total guest instructions fell 0.41%, from 791,351,406 to 788,083,821. The highest count fell from 16,432 to 16,361. Some calls cost more, including the classic phrase peak of 8,277 versus 8,259. Separate tests exercise channel and held-note expression, host event limits and sustain automation. All 216 comparisons of randomized note and automation sequences matched across block sizes in 0.6.5.
 
 | Workload | Retune branch `b9f28d0` | 0.2.0 | 0.3.0 | 0.4.0 | 0.5.0 | 0.6.0 | 0.6.1 | Reduction from 0.6.0 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -194,6 +198,7 @@ The L1 model uses separate 32 KiB four-way caches with 32-byte lines. The table 
 | 0.6.2 | `3db34962f9a4f3c1bfeb5a68457463c0a26929109754547fc63bdc5cd2ddcbfb` |
 | 0.6.3 | `f876e4195b3d233bdb9765ee7de3b49116a03a24fe6cc36651a8325e48e9b408` |
 | 0.6.4 | `76c3d39040011ac39093bccf308365ea59c5cfdfb43cf422c69689ab061abe2c` |
+| 0.6.5 | `96fd53322df8a72f68f1d8daa69e95ccab343d855546bfdb4f2cd0ff371f8487` |
 
 The separate voice benchmark returns `0661c22c`, `e38ae5f8` and `738c3908` after 1, 100 and 200 blocks. The ARM plug-in test checks all seventeen preset fingerprints. Desktop and unit tests cover block splits, output bounds, note ends, automation, live preset changes and state recall.
 

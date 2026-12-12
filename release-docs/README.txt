@@ -1,4 +1,4 @@
-hdslave Kerf 0.6.4
+hdslave Kerf 0.6.5
 ==================
 
 A monophonic subtractive synthesizer for the SP-16 (CLAP id com.hdslave.kerf).
@@ -17,8 +17,10 @@ A monophonic subtractive synthesizer for the SP-16 (CLAP id com.hdslave.kerf).
 
   EDIT
   Tap a bank or turn the big knob to reach the six controls numbered K1 to K6.
-  Kerf asks the host to match that bank on the encoders. Press the big knob
-  or tap PLAY to return to the performance view.
+  Kerf asks the host to match that bank on the encoders when you tap it or
+  return to the track. Tap the bank again to bring the encoders back. On older
+  DriftOS builds, switch to PLAY and back to EDIT to restore the mapping.
+  Press the big knob or tap PLAY to return to the performance view.
 
   Drag a value right or up to raise it. To make finer changes, start your drag
   and move off its line until FINE lights up. Travel along the original direction
@@ -47,6 +49,10 @@ A monophonic subtractive synthesizer for the SP-16 (CLAP id com.hdslave.kerf).
   new attack when Glide is off and connected notes when Glide is on. Legato
   keeps the envelopes running even with Glide off. Retrigger starts a fresh
   attack on every press and can still slide from the previous pitch.
+
+  Pitch bend and channel pressure follow each note's MIDI channel. Hold a key,
+  play another, then release the newer key. The first key returns with its
+  own tuning and pressure, including any updates made while you held both.
 
   The Contour page adds three options. All start at their original settings
   when you open a project saved before 0.5.0.

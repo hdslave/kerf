@@ -114,6 +114,7 @@ class PluginBase
     // ---- What a plug-in fills in ----
     virtual bool onActivate(double sampleRate) { return true; }      // [main]
     virtual void onReset() {}                                        // [audio]
+    virtual void endScreenGesture() {}                                // [main] before replacing a patch
     virtual clap_process_status onProcess(const clap_process_t* p) = 0; // [audio]
     virtual const void* onExtension(const char* id) { return nullptr; }
     // A parameter's value changed (from the host or the main thread). [audio], or [main] while not active.
@@ -145,22 +146,26 @@ class PluginBase
     // Only main-thread edits need a scan. Host events are already applied on the audio thread.
     std::atomic<bool> editsPending_{false};
     uint8_t queuedGestures_[2]{}; // [main] one-based parameter indices, at most both axes of a pad
-    void sendScreenEdits(const clap_output_events_t* out); // [audio] reports the screen's edits to the host
+    bool sendScreenEdits(const clap_output_events_t* out); // false if the host ran out of room
     void setFromHost(uint32_t index, double value);
     double clamp(uint32_t index, double value) const;
     bool saveState(const clap_ostream_t* stream) const;
     bool loadState(const clap_istream_t* stream);
 
-    // The screen's edits on their way to the host: a single-producer (main), single-consumer (audio) ring.
+    // One slot per CLAP output. A partial flush resumes at the first unaccepted event.
     struct ScreenEdit
     {
-        clap_id id;
         double value;
-        Gesture gesture;
+        uint32_t patch;
+        uint16_t type;
+        uint8_t index;
     };
     static constexpr uint32_t kQueueSize = 256;
     ScreenEdit queue_[kQueueSize];
     std::atomic<uint32_t> queueWrite_{0}, queueRead_{0};
+    std::atomic<uint32_t> patch_{0};
+    bool sentBegin_[kMaxParams]{}; // consumer only, including across partial flushes
+    std::atomic<bool> rescanAfterDrain_{false};
 
     const PluginDef& def_;
     std::atomic<double> values_[kMaxParams];

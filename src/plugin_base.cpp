@@ -87,6 +87,8 @@ bool PluginBase::paramEvent(const clap_event_header_t* e)
 
 void PluginBase::setAllFromMain(const double* values)
 {
+    endScreenGesture();
+    patch_.fetch_add(1, std::memory_order_release);
     for (uint32_t i = 0; i < def_.paramCount; ++i)
         values_[i].store(clamp(i, values[i]), std::memory_order_relaxed);
     editsPending_.store(true, std::memory_order_release);
@@ -109,30 +111,45 @@ void PluginBase::editFromScreen(uint32_t index, double v, Gesture gesture)
     const bool changed = value(index) != v;
     values_[index].store(v, std::memory_order_relaxed); // heard from the next block on, shown at once
     editsPending_.store(true, std::memory_order_release);
-    const uint32_t w = queueWrite_.load(std::memory_order_relaxed);
-    // A stalled host can fill the ring. Reserve an END for each queued BEGIN,
-    // dropping intermediate points before a gesture boundary. Never block the UI.
+    uint32_t w = queueWrite_.load(std::memory_order_relaxed);
+    // Each open axis needs room for its final value and END, even after a long drag.
     const uint32_t free = kQueueSize - (w - queueRead_.load(std::memory_order_acquire));
-    const uint32_t reserved = (queuedGestures_[0] != 0) + (queuedGestures_[1] != 0);
+    const uint32_t reserved = 2 * ((queuedGestures_[0] != 0) + (queuedGestures_[1] != 0));
     const auto key = static_cast<uint8_t>(index + 1);
-    bool report = free > reserved;
+    bool report = free >= reserved + 3; // a single tap
     if (gesture == Gesture::Begin)
     {
-        report = reserved < 2 && free >= reserved + 2;
+        report = reserved < 4 && free >= reserved + 4;
         if (report)
             queuedGestures_[queuedGestures_[0] ? 1 : 0] = key;
     }
     else if (gesture == Gesture::End || gesture == Gesture::None)
     {
         auto& slot = queuedGestures_[queuedGestures_[0] == key ? 0 : 1];
-        report = slot == key && (gesture == Gesture::End || report);
+        report = slot == key && (gesture == Gesture::End || free > reserved);
         if (report && gesture == Gesture::End)
             slot = 0;
     }
     if (report)
     {
-        queue_[w % kQueueSize] = {def_.params[index].id, v, gesture};
-        queueWrite_.store(w + 1, std::memory_order_release);
+        const auto patch = patch_.load(std::memory_order_relaxed);
+        const auto enqueue = [&](uint16_t type) {
+            queue_[w++ % kQueueSize] = {v, patch, type, static_cast<uint8_t>(index)};
+        };
+        if (gesture == Gesture::Begin || gesture == Gesture::Single)
+            enqueue(CLAP_EVENT_PARAM_GESTURE_BEGIN);
+        enqueue(CLAP_EVENT_PARAM_VALUE);
+        if (gesture == Gesture::End || gesture == Gesture::Single)
+            enqueue(CLAP_EVENT_PARAM_GESTURE_END);
+        queueWrite_.store(w, std::memory_order_release);
+    }
+    else if (gesture != Gesture::None)
+    {
+        // A backlog of independent taps can exceed even the reserved space.
+        // Refresh the host cache once it has processed the older reports.
+        rescanAfterDrain_.store(true, std::memory_order_release);
+        if (host_->request_callback)
+            host_->request_callback(host_);
     }
     // DriftOS saves the plug-in state when it is marked dirty. A touch edit
     // can arrive entirely through the screen extension, bypassing host controls.
@@ -150,36 +167,64 @@ void PluginBase::editFromScreen(uint32_t index, double v, Gesture gesture)
         host_->request_process(host_);
 }
 
-void PluginBase::sendScreenEdits(const clap_output_events_t* out)
+bool PluginBase::sendScreenEdits(const clap_output_events_t* out)
 {
     uint32_t r = queueRead_.load(std::memory_order_relaxed);
     const uint32_t w = queueWrite_.load(std::memory_order_acquire);
     if (r == w)
-        return; // no edit consumed, no read index to publish
+        return true;
+
+    // All points in a flush have the same timestamp. Keep the latest value
+    // per axis within each contact, without merging separate taps or drags.
+    bool skip[kQueueSize];
+    if (w - r > 2)
+    {
+        bool seen[kMaxParams]{};
+        for (uint32_t i = w; i != r;)
+        {
+            const auto slot = --i % kQueueSize;
+            const ScreenEdit& edit = queue_[slot];
+            const bool value = edit.type == CLAP_EVENT_PARAM_VALUE;
+            skip[slot] = value && seen[edit.index];
+            seen[edit.index] = value;
+        }
+    }
+    const bool compact = w - r > 2;
     for (; r != w; ++r)
     {
-        const ScreenEdit& edit = queue_[r % kQueueSize];
-        clap_event_param_gesture_t g{};
-        g.header = {sizeof g, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_GESTURE_BEGIN, 0};
-        g.param_id = edit.id;
-        if (edit.gesture == Gesture::Begin || edit.gesture == Gesture::Single)
-            out->try_push(out, &g.header);
-        clap_event_param_value_t v{};
-        v.header = {sizeof v, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0};
-        v.param_id = edit.id;
-        v.note_id = -1;
-        v.port_index = -1;
-        v.channel = -1;
-        v.key = -1;
-        v.value = edit.value;
-        out->try_push(out, &v.header);
-        if (edit.gesture == Gesture::End || edit.gesture == Gesture::Single)
+        const auto slot = r % kQueueSize;
+        const ScreenEdit& edit = queue_[slot];
+        if (compact && skip[slot])
+            continue;
+        // Once the patch changes, only complete gestures the host already saw.
+        const bool end = edit.type == CLAP_EVENT_PARAM_GESTURE_END;
+        if (end ? ! sentBegin_[edit.index] : edit.patch != patch_.load(std::memory_order_acquire))
+            continue;
+        const clap_id id = def_.params[edit.index].id;
+        if (edit.type == CLAP_EVENT_PARAM_VALUE)
         {
-            g.header.type = CLAP_EVENT_PARAM_GESTURE_END;
-            out->try_push(out, &g.header);
+            clap_event_param_value_t v{};
+            v.header = {sizeof v, 0, CLAP_CORE_EVENT_SPACE_ID, edit.type, 0};
+            v.param_id = id;
+            v.note_id = v.port_index = v.channel = v.key = -1;
+            v.value = edit.value;
+            if (! out || ! out->try_push(out, &v.header))
+                break;
+        }
+        else
+        {
+            clap_event_param_gesture_t g{};
+            g.header = {sizeof g, 0, CLAP_CORE_EVENT_SPACE_ID, edit.type, 0};
+            g.param_id = id;
+            if (! out || ! out->try_push(out, &g.header))
+                break;
+            sentBegin_[edit.index] = ! end;
         }
     }
     queueRead_.store(r, std::memory_order_release);
+    if (r == w && rescanAfterDrain_.load(std::memory_order_acquire) && host_->request_callback)
+        host_->request_callback(host_);
+    return r == w;
 }
 
 // The flag and the values it is about are different atomics. The two fences make sure that either render reads the
@@ -331,14 +376,27 @@ struct Glue
         auto& s = self(p);
         // Most callbacks have no screen or preset edits pending. Keep the
         // queue drain and parameter scan off that path.
-        if (s.queueRead_.load(std::memory_order_relaxed) != s.queueWrite_.load(std::memory_order_acquire))
-            s.sendScreenEdits(pr->out_events);
+        const bool sent = s.queueRead_.load(std::memory_order_relaxed) == s.queueWrite_.load(std::memory_order_acquire) ||
+                          s.sendScreenEdits(pr->out_events);
         if (s.editsPending_.load(std::memory_order_relaxed))
             s.syncParams();
-        return s.onProcess(pr);
+        const auto result = s.onProcess(pr);
+        return ! sent && result == CLAP_PROCESS_SLEEP ? CLAP_PROCESS_CONTINUE : result;
     }
     static const void* getExtension(const clap_plugin_t* p, const char* id);
-    static void onMainThread(const clap_plugin_t*) {}
+    static void onMainThread(const clap_plugin_t* p)
+    {
+        auto& s = self(p);
+        if (! s.hostParams_)
+            return;
+        if (s.queueRead_.load(std::memory_order_acquire) != s.queueWrite_.load(std::memory_order_relaxed))
+        {
+            if (s.hostParams_->request_flush)
+                s.hostParams_->request_flush(s.host_);
+        }
+        else if (s.rescanAfterDrain_.exchange(false, std::memory_order_acquire) && s.hostParams_->rescan)
+            s.hostParams_->rescan(s.host_, CLAP_PARAM_RESCAN_VALUES);
+    }
 
     // clap.params
     static uint32_t paramCount(const clap_plugin_t* p) { return self(p).def_.paramCount; }
@@ -406,7 +464,9 @@ struct Glue
         const uint32_t n = in ? in->size(in) : 0;
         for (uint32_t i = 0; i < n; ++i)
             s.paramEvent(in->get(in, i));
-        s.sendScreenEdits(out);
+        // request_flush itself may not be called from the audio thread.
+        if (! s.sendScreenEdits(out) && s.host_->request_callback)
+            s.host_->request_callback(s.host_);
     }
 
     // clap.state

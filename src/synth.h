@@ -138,20 +138,13 @@ class Synth final : public PluginBase
   protected:
     bool onActivate(double sampleRate) override;
     void onReset() override;
+    void endScreenGesture() override { screen_.close(); }
     clap_process_status onProcess(const clap_process_t* p) override;
     const void* onExtension(const char* id) override;
     void onParamChanged(uint32_t index, double value) override;
 
   private:
     static constexpr uint32_t kChokeFrames = 64;
-
-    struct Held
-    {
-        int16_t port = 0, channel = 0, key = 0;
-        int32_t noteId = -1;
-        uint32_t order = 0;
-        float velocity = 0;
-    };
 
     void handle(const clap_event_header_t* e, const clap_output_events_t* out);
     void noteOn(const clap_event_note_t& n, const clap_output_events_t* out);
@@ -164,10 +157,13 @@ class Synth final : public PluginBase
     float decayMultiplier(float amount) const;
     void blendNotes(float* left, float* right, uint32_t n);
     void setSourceLevels(bool snap);
-    void updateVelocityFilter()
+    void updateChannelExpression()
     {
-        // Share the pressure offset in the existing filter modulation path.
-        velocityOffset_ = (sounding_.velocity - 1.f) * velocityDepth_;
+        // These values change only on a channel event, a depth edit or note adoption.
+        const auto& channel = channels_[sounding_.channel];
+        prepared_.frame.bend = channel.bend;
+        prepared_.frame.pressure = channel.pressure + (sounding_.velocity - 1.f) * velocityDepth_;
+        prepared_.valid = false;
     }
     void updateLfoInc();
     void clearVoices();
@@ -184,26 +180,30 @@ class Synth final : public PluginBase
     }
     float valueOf(SynthParam id) const { return static_cast<float>(value(synthIndex(id))); }
     void retrigger(float targetSemi, bool keepPitch);
-    void adopt(const Held& note, bool fresh);
+    void adopt(const VoiceId& note, bool fresh);
     int newestHeld() const;
 
     Voice voice_{};
     // Invalidated on patch changes, note adoption, expression and LFO timing changes.
     Prepared prepared_;
     VoiceId sounding_{};
-    Held held_[8]{};
+    VoiceId held_[8]{};
     int heldCount_ = 0;
     uint32_t nextOrder_ = 1;
     Ramp detune_, cutoff_, resonance_, level_;
     Ramp filtEnv_, keyTrack_, lfoPitch_, lfoFilter_;
     Sources sources_;
-    float inputTrim_ = 1.f, velocityDepth_ = 0.f, velocityOffset_ = 0.f;
+    float inputTrim_ = 1.f, velocityDepth_ = 0.f;
     float mix1_ = 0.f, mix2_ = 0.f, sub_ = 0.f, noise_ = 0.f;
     bool smoothDrive_ = false;
     float baseLevel_ = 1.f, driveMix_ = 0.f;
     float attackStep_ = 0, decayStep_ = 0, sustain_ = 0, releaseStep_ = 0;
     float glideCoeff_ = 0, lfoInc_ = 0, rate01_ = 0;
-    float channelBend_ = 0, channelPressure_ = 0;
+    struct Channel
+    {
+        float bend = 0, pressure = 0;
+    };
+    Channel channels_[16]{};
     mutable float lastCutoff_ = -1.f;
     mutable float cutoffHz_ = 1000.f;
     // Read on every render, including when the controls are at rest.
