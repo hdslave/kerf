@@ -1883,8 +1883,10 @@ KERF_NOINLINE void generalBlockInner(Voice& v, const VoiceId& id, const Frame& f
     const float32x4_t vBias = vdupq_n_f32(c.biasPre);
     const float atkFactor = 1.f - 4.f * c.attack;
     const float decFactor = 1.f - 4.f * c.decay;
-    // First-retune flag for the static version (unused when every retune runs).
-    [[maybe_unused]] bool retuned = false;
+    // Whether the last real retune of the call ran with the envelope parked at sustain (static version only).
+    // That retune synced steps, targets and gains; a later one with the amp still parked rewrites identical
+    // values, while one whose amp has since moved (attack, decay, release) must recompute.
+    [[maybe_unused]] bool parked = false;
 
     while (i < nframes && v.stage != kEnvOff)
     {
@@ -1893,10 +1895,10 @@ KERF_NOINLINE void generalBlockInner(Voice& v, const VoiceId& id, const Frame& f
             if constexpr (StaticTune)
             {
                 // The first retune of the call always runs: it syncs steps, targets and gains to this block's
-                // coefficients. Later ones are idempotent only with the envelope parked at sustain (attack,
-                // decay and release move amp every sample, so their retunes recompute) and frozen
-                // pitch/filter inputs; then only the countdown and the free-running LFO phase still advance.
-                if (retuned && v.stage == kEnvSustain && v.amp == c.sustain)
+                // coefficients. Later ones are idempotent only with the envelope parked at sustain now and at
+                // the last real retune, and frozen pitch/filter inputs; then only the countdown and the
+                // free-running LFO phase still advance.
+                if (v.stage == kEnvSustain && v.amp == c.sustain && parked)
                 {
                     v.until = kControlFrames;
                     float lfo = v.lfoPhase + c.lfoStep;
@@ -1908,7 +1910,7 @@ KERF_NOINLINE void generalBlockInner(Voice& v, const VoiceId& id, const Frame& f
                 {
                     controlVoice(v, frame, c);
                     ++v.until;
-                    retuned = true;
+                    parked = (v.amp == c.sustain);
                 }
             }
             else

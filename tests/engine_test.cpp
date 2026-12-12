@@ -356,6 +356,45 @@ int main(int argc, char** argv)
     checkBendStep("bend square lp 1", 1, 1, 0, 1);
     checkBendStep("bend saw lp 37", 0, 0, 0, 37);
     checkBendStep("bend square bp 37", 1, 1, 1, 37);
+    // A decay that settles into sustain under static tune must match per-sample frames bit for bit: a retune
+    // skip is only valid once the envelope was already parked at the last real retune, never on the call whose
+    // amp just arrived there.
+    auto checkDecayStatic = [&](const char* label, int w1, int w2, int mode) {
+        kerf::Voice voice{};
+        kerf::VoiceId id{};
+        prime(voice, id, 48, 0.9f, kerf::kEnvDecay, 0.9f);
+        kerf::Frame fr = musical(w1, w2);
+        fr.glideCoeff = 0.f;
+        fr.lfoPitch = 0.f;
+        fr.lfoFilter = 0.f;
+        fr.mLp = mode == 0 ? 1.f : 0.f;
+        fr.mBp = mode == 1 ? 1.f : 0.f;
+        fr.mHp = mode == 2 ? 1.f : 0.f;
+        fr.mNotch = mode == 3 ? 1.f : 0.f;
+        constexpr uint32_t span = 64;
+        constexpr int calls = 30; // decay 0.004 reaches sustain around block 22
+        std::vector<kerf::Frame> fs(span, fr);
+        kerf::Voice vu = voice, vp = voice;
+        std::vector<float> lu(calls * span, 0.f), ru(calls * span, 0.f);
+        std::vector<float> lp(calls * span, 0.f), rp(calls * span, 0.f);
+        for (int b = 0; b < calls; ++b)
+        {
+            kerf::renderVoice(kerf::nativeKernel(), vu, id, false, &fr, span, 44100.f, lu.data() + b * span,
+                              ru.data() + b * span, nullptr, nullptr, 0);
+            kerf::renderVoice(kerf::nativeKernel(), vp, id, false, fs.data(), span, 44100.f, lp.data() + b * span,
+                              rp.data() + b * span, nullptr, nullptr, 1);
+        }
+        ok = sameBits(lu, lp, label) && ok;
+        ok = sameBits(ru, rp, label) && ok;
+        if (! sameVoice(vu, vp))
+        {
+            std::fprintf(stderr, "%s: voice state diverged\n", label);
+            ok = false;
+        }
+    };
+    checkDecayStatic("decay static square lp", 1, 1, 0);
+    checkDecayStatic("decay static saw lp", 0, 0, 0);
+    checkDecayStatic("decay static square bp", 1, 1, 1);
     ok = scenario("saw", 0, 0, false) && ok;
     ok = scenario("square", 1, 1, false) && ok;
     ok = scenario("triangle", 2, 2, false) && ok;
