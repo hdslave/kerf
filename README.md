@@ -1,4 +1,4 @@
-# hdslave Kerf 0.6.6
+# hdslave Kerf 0.6.7
 
 A monophonic subtractive synthesizer for the Pioneer DJ TORAIZ SP-16, built to [sp16plugins](https://github.com/hdslave/sp16plugins) SPEC 0.2. The CLAP id is `com.hdslave.kerf` and the file is `Kerf.clap`. Both are permanent once a project has saved them. Kerf is a working name.
 

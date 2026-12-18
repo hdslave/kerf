@@ -774,14 +774,21 @@ float Synth::cutoffHz(float v) const
 
 clap_process_status Synth::onProcess(const clap_process_t* p)
 {
-    if (p->transport && (p->transport->flags & CLAP_TRANSPORT_HAS_TEMPO) && p->transport->tempo != tempo_)
+    if (p->transport && (p->transport->flags & CLAP_TRANSPORT_HAS_TEMPO) && std::isfinite(p->transport->tempo)
+        && p->transport->tempo > 0.0)
     {
-        tempo_ = p->transport->tempo;
-        if (sync_ != 0)
-            updateLfoInc();
+        const double clamped = std::clamp(p->transport->tempo, 1.0, 1000.0);
+        if (clamped != tempo_)
+        {
+            tempo_ = clamped;
+            if (sync_ != 0)
+                updateLfoInc();
+        }
     }
 
-    if (p->audio_outputs_count < 1 || p->audio_outputs[0].channel_count < 1 || ! p->audio_outputs[0].data32)
+    if (p->audio_outputs_count < 1 || p->audio_outputs == nullptr || p->audio_outputs[0].data32 == nullptr
+        || p->audio_outputs[0].data32[0] == nullptr
+        || (p->audio_outputs[0].channel_count > 1 && p->audio_outputs[0].data32[1] == nullptr))
         return CLAP_PROCESS_ERROR;
     float* left = p->audio_outputs[0].data32[0];
     float* right = p->audio_outputs[0].channel_count > 1 ? p->audio_outputs[0].data32[1] : left;
@@ -820,11 +827,15 @@ void Synth::handle(const clap_event_header_t* e, const clap_output_events_t* out
     case CLAP_EVENT_TRANSPORT:
     {
         const auto* t = reinterpret_cast<const clap_event_transport_t*>(e);
-        if ((t->flags & CLAP_TRANSPORT_HAS_TEMPO) && t->tempo != tempo_)
+        if ((t->flags & CLAP_TRANSPORT_HAS_TEMPO) && std::isfinite(t->tempo) && t->tempo > 0.0)
         {
-            tempo_ = t->tempo;
-            if (sync_ != 0)
-                updateLfoInc();
+            const double clamped = std::clamp(t->tempo, 1.0, 1000.0);
+            if (clamped != tempo_)
+            {
+                tempo_ = clamped;
+                if (sync_ != 0)
+                    updateLfoInc();
+            }
         }
         break;
     }

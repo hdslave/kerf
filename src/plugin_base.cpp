@@ -481,11 +481,15 @@ struct Glue
     static void flush(const clap_plugin_t* p, const clap_input_events_t* in, const clap_output_events_t* out)
     {
         auto& s = self(p);
+        // Queued panel reports go out BEFORE this flush's host values are applied, so a stale panel value can
+        // never be told after (and win over) the host's newer same-flush value for that parameter. The engine
+        // ends on the host's value either way; only the report order changes.
+        const bool sent = s.sendScreenEdits(out);
         const uint32_t n = in ? in->size(in) : 0;
         for (uint32_t i = 0; i < n; ++i)
             s.paramEvent(in->get(in, i));
         // request_flush itself may not be called from the audio thread.
-        if (! s.sendScreenEdits(out) && s.host_->request_callback)
+        if (! sent && s.host_->request_callback)
             s.host_->request_callback(s.host_);
     }
 

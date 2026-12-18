@@ -5,7 +5,7 @@
 #   Desktop:  cmake -S . -B build && cmake --build build
 #   The unit: cmake -S . -B build-unit -DCMAKE_TOOLCHAIN_FILE=cmake/sp16plugins-unit.cmake && cmake --build build-unit
 cmake_minimum_required(VERSION 3.16)
-project(Kerf VERSION 0.6.6 LANGUAGES C CXX)
+project(Kerf VERSION 0.6.7 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
