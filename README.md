@@ -1,5 +1,7 @@
 # hdslave Kerf 0.6.8
 
+**Downloads** · [SP-16 0.6.8](https://github.com/hdslave/kerf/releases/download/v0.6.8/hdslave-Kerf-0.6.8-SP16.zip)
+
 **Current release 0.6.8**. Umber Saw and Flare Saw Alt add two saw bass voicings.
 
 A monophonic subtractive synthesizer for the Pioneer DJ TORAIZ SP-16, built to [sp16plugins](https://github.com/hdslave/sp16plugins) SPEC 0.2. The CLAP id is `com.hdslave.kerf` and the file is `Kerf.clap`. Both are permanent once a project has saved them. Kerf is a working name.
