@@ -3,11 +3,13 @@
 
 #include "plugins.h"
 #include "units.h"
+#include "audio_code.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <new>
 
 #if defined(__ARM_NEON)
@@ -31,6 +33,95 @@ int choice(double v, int count)
     if (i >= count)
         i = count - 1;
     return i;
+}
+
+const char* const kWarpNames[] = {"Off", "Sync", "Window sync", "Bend +", "Bend -", "Asym +", "Asym -", "Squeeze",
+                                  "FM", "Quantize"};
+static_assert(sizeof kWarpNames / sizeof *kWarpNames == kWarpModes, "one name for each warp");
+
+void warpText(double v, char* out, uint32_t size)
+{
+    std::snprintf(out, size, "%s", kWarpNames[choice(v, kWarpModes)]);
+}
+bool warpFromText(const char* text, double* out)
+{
+    for (int i = 0; i < kWarpModes; ++i)
+    {
+        const char* a = text;
+        const char* b = kWarpNames[i];
+        while (*a && *b && (*a | 0x20) == (*b | 0x20))
+            ++a, ++b;
+        if (! *a && ! *b)
+        {
+            *out = i;
+            return true;
+        }
+    }
+    char* end = nullptr;
+    *out = std::strtod(text, &end);
+    return end != text;
+}
+
+constexpr const char* subNames[] = {"Square", "Sine", "Triangle", "Saw", "Pulse"};
+constexpr const char* colourNames[] = {"White", "Pink", "Band"};
+
+template <auto& Names>
+void namedText(double v, char* out, uint32_t size)
+{
+    std::snprintf(out, size, "%s", Names[choice(v, sizeof Names / sizeof *Names)]);
+}
+
+template <auto& Names>
+bool namedFromText(const char* text, double* out)
+{
+    int i = 0;
+    for (const auto* name : Names)
+    {
+        const char* a = text;
+        while (*a && *name && (*a | 32) == (*name | 32))
+            ++a, ++name;
+        if (!*a && !*name)
+        {
+            *out = i;
+            return true;
+        }
+        ++i;
+    }
+    char* end = nullptr;
+    *out = std::strtod(text, &end);
+    return end != text;
+}
+
+constexpr const char* targets[] = {"Sine", "Tri", "Saw", "Square"};
+void targetText(double v, char* out, uint32_t size)
+{
+    const int i = std::min(2, int(v * 3));
+    const int n = int((v * 3 - i) * 100 + .5);
+    if (n == 0 || n == 100)
+        std::snprintf(out, size, "%s", targets[i + (n == 100)]);
+    else
+        std::snprintf(out, size, "%d%% %s/%s", int(v * 100 + .5), targets[i], i == 2 ? "Sq" : targets[i + 1]);
+}
+
+bool targetFromText(const char* text, double* out)
+{
+    if (units::percentFromText(text, out))
+        return true;
+    if (!namedFromText<targets>(text, out))
+        return false;
+    *out /= 3.;
+    return true;
+}
+
+void subWidthText(double v, char* out, uint32_t size)
+{
+    std::snprintf(out, size, "%.1f %%", 12.5 + 37.5 * v);
+}
+bool subWidthFromText(const char* text, double* out)
+{
+    char* end = nullptr;
+    *out = (std::strtod(text, &end) - 12.5) / 37.5;
+    return end != text;
 }
 
 void waveText(double v, char* out, uint32_t size)
@@ -322,6 +413,56 @@ bool lfoFromText(const char* text, double* out)
     return true;
 }
 
+constexpr const char* voices[] = {
+    "", "Off", "2 voices", "3 voices", "4 voices", "5 voices", "6 voices", "7 voices", "8 voices",
+};
+constexpr const char* types[] = {
+    "Classic", "Ladder 12", "Ladder 24", "Diode", "Comb +", "Comb -", "Formant", "Phaser",
+};
+constexpr const char* shapes[] = {
+    "Sine", "Triangle", "Saw", "Square", "Ramp", "S + H",
+};
+constexpr const char* routing[] = {
+    "Serial", "Parallel",
+};
+constexpr const char* sources[] = {
+    "Off", "Velocity", "Key", "Pressure", "Wheel", "Random", "Amp env", "Filter env",
+    "Env 2", "Env 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Macro 1", "Macro 2",
+    "Macro 3", "Macro 4",
+};
+constexpr const char* destinations[] = {
+    "Off", "Cutoff", "Resonance", "Pitch", "Detune", "O1 mix", "O2 mix", "Sub mix",
+    "Noise mix", "Pulse", "Drive", "Level", "O1 target", "O2 target", "O1 morph", "O2 morph",
+    "O1 warp", "O2 warp", "Sub width", "U1 detune", "U2 detune", "U1 blend", "U2 blend", "U1 width",
+    "U2 width", "U1 pan", "U2 pan", "A drive", "A FM", "A mix", "B cutoff", "B res",
+    "B drive", "B mix", "Env depth", "Key track", "LFO pitch", "LFO filter", "LFO rate", "LFO 2 rate",
+    "LFO 3 rate", "LFO 4 rate", "Input trim", "Pan",
+};
+constexpr const char* typesB[] = {
+    "Off", "Low pass", "Band pass", "High pass", "Notch", "Ladder 12", "Ladder 24", "Diode",
+    "Comb +", "Comb -", "Formant", "Phaser",
+};
+static_assert(std::size(sources) == srcCount && std::size(destinations) == dstCount);
+void waitText(double v, char* out, uint32_t size)
+{
+    if (v == 0.)
+        std::snprintf(out, size, "Off");
+    else
+        units::timeText(v, out, size);
+}
+bool waitFromText(const char* text, double* v)
+{
+    if (!std::strcmp(text, "Off"))
+    {
+        *v = 0;
+        return true;
+    }
+    if (!units::timeFromText(text, v))
+        return false;
+    *v = std::max(.001, *v);
+    return true;
+}
+
 constexpr ParamInfo kSynthParams[kSynthParamCount] = {
     {kOsc1, "Osc 1", 0, 2, 0, kEnum, waveText, waveFromText},
     {kOsc2, "Osc 2", 0, 2, 0, kEnum, waveText, waveFromText},
@@ -360,19 +501,119 @@ constexpr ParamInfo kSynthParams[kSynthParamCount] = {
     {kOsc2Interval, "Osc 2 interval", -24, 24, 0, kAuto | CLAP_PARAM_IS_STEPPED, intervalText, numberFromText},
     {kSubInterval, "Sub interval", -24, 24, -12, kAuto | CLAP_PARAM_IS_STEPPED, intervalText, numberFromText},
     {kTuning, "Tuning", 0, 1, 0, kEnum, tuningText, tuningFromText},
+    {kOsc1Warp, "Osc 1 warp", 0, kWarpModes - 1, 0, kEnum, warpText, warpFromText},
+    {kOsc1WarpAmount, "Osc 1 warp amount", 0, 1, 0, kAuto, units::percentText, units::percentFromText},
+    {kOsc2Warp, "Osc 2 warp", 0, kWarpModes - 1, 0, kEnum, warpText, warpFromText},
+    {kOsc2WarpAmount, "Osc 2 warp amount", 0, 1, 0, kAuto, units::percentText, units::percentFromText},
+    {kOsc1Shape, "Osc 1 target", 0, 1, 0, kAuto, targetText, targetFromText},
+    {kOsc1Morph, "Osc 1 morph", 0, 1, 0, kAuto, units::percentText, units::percentFromText},
+    {kOsc2Shape, "Osc 2 target", 0, 1, 0, kAuto, targetText, targetFromText},
+    {kOsc2Morph, "Osc 2 morph", 0, 1, 0, kAuto, units::percentText, units::percentFromText},
+    {kSubShape, "Sub shape", 0, 4, 0, kEnum, namedText<subNames>, namedFromText<subNames>},
+    {kSubWidth, "Sub width", 0, 1, 0, kAuto, subWidthText, subWidthFromText},
+    {kNoiseColour, "Noise colour", 0, 2, 0, kEnum, namedText<colourNames>, namedFromText<colourNames>},
+    {kUni1Count, "U1 voices", 1, 8, 1, kEnum, namedText<voices>, namedFromText<voices>},
+    {kUni1Detune, "U1 detune", 0, 1, 0.18, kAuto, units::percentText, units::percentFromText},
+    {kUni1Blend, "U1 blend", 0, 1, 0.55, kAuto, units::percentText, units::percentFromText},
+    {kUni1Width, "U1 width", 0, 1, 0.8, kAuto, units::percentText, units::percentFromText},
+    {kUni1Phase, "U1 phase", 0, 1, 0.45, kAuto, units::percentText, units::percentFromText},
+    {kUni1Pan, "U1 pan", -1, 1, 0, kAuto, bipolarText, bipolarFromText},
+    {kUni2Count, "U2 voices", 1, 8, 1, kEnum, namedText<voices>, namedFromText<voices>},
+    {kUni2Detune, "U2 detune", 0, 1, 0.18, kAuto, units::percentText, units::percentFromText},
+    {kUni2Blend, "U2 blend", 0, 1, 0.55, kAuto, units::percentText, units::percentFromText},
+    {kUni2Width, "U2 width", 0, 1, 0.8, kAuto, units::percentText, units::percentFromText},
+    {kUni2Phase, "U2 phase", 0, 1, 0.45, kAuto, units::percentText, units::percentFromText},
+    {kUni2Pan, "U2 pan", -1, 1, 0, kAuto, bipolarText, bipolarFromText},
+    {kFilterA, "A type", 0, 7, 0, kEnum, namedText<types>, namedFromText<types>},
+    {kADrive, "A drive", 0, 1, 0, kAuto, units::percentText, units::percentFromText},
+    {kAFm, "A FM", 0, 1, 0, kAuto, units::percentText, units::percentFromText},
+    {kAWet, "A mix", 0, 1, 1, kAuto, units::percentText, units::percentFromText},
+    {kFilterB, "B type", 0, 11, 0, kEnum, namedText<typesB>, namedFromText<typesB>},
+    {kBCutoff, "B cutoff", 0, 1, 0.65, kAuto, units::hzText, units::hzFromText},
+    {kBRes, "B res", 0, 1, 0.2, kAuto, units::percentText, units::percentFromText},
+    {kBDrive, "B drive", 0, 1, 0, kAuto, units::percentText, units::percentFromText},
+    {kRouting, "Routing", 0, 1, 0, kEnum, namedText<routing>, namedFromText<routing>},
+    {kBWet, "B mix", 0, 1, 0.5, kAuto, units::percentText, units::percentFromText},
+    {kEnv2Delay, "E2 delay", 0, 1, 0, kAuto, waitText, waitFromText},
+    {kEnv2Attack, "E2 attack", 0, 1, 0.12, kAuto, units::timeText, units::timeFromText},
+    {kEnv2Hold, "E2 hold", 0, 1, 0, kAuto, waitText, waitFromText},
+    {kEnv2Decay, "E2 decay", 0, 1, 0.34, kAuto, units::timeText, units::timeFromText},
+    {kEnv2Sustain, "E2 sustain", 0, 1, 0, kAuto, units::percentText, units::percentFromText},
+    {kEnv2Release, "E2 release", 0, 1, 0.32, kAuto, units::timeText, units::timeFromText},
+    {kEnv3Delay, "E3 delay", 0, 1, 0, kAuto, waitText, waitFromText},
+    {kEnv3Attack, "E3 attack", 0, 1, 0.12, kAuto, units::timeText, units::timeFromText},
+    {kEnv3Hold, "E3 hold", 0, 1, 0, kAuto, waitText, waitFromText},
+    {kEnv3Decay, "E3 decay", 0, 1, 0.34, kAuto, units::timeText, units::timeFromText},
+    {kEnv3Sustain, "E3 sustain", 0, 1, 0, kAuto, units::percentText, units::percentFromText},
+    {kEnv3Release, "E3 release", 0, 1, 0.32, kAuto, units::timeText, units::timeFromText},
+    {kLfo2Shape, "LFO 2 wave", 0, 5, 0, kEnum, namedText<shapes>, namedFromText<shapes>},
+    {kLfo2Rate, "LFO 2 rate", 0, 1, 0.33, kAuto, lfoText, lfoFromText},
+    {kLfo3Shape, "LFO 3 wave", 0, 5, 0, kEnum, namedText<shapes>, namedFromText<shapes>},
+    {kLfo3Rate, "LFO 3 rate", 0, 1, 0.43, kAuto, lfoText, lfoFromText},
+    {kLfo4Shape, "LFO 4 wave", 0, 5, 0, kEnum, namedText<shapes>, namedFromText<shapes>},
+    {kLfo4Rate, "LFO 4 rate", 0, 1, 0.53, kAuto, lfoText, lfoFromText},
+    {kMacro1, "Macro 1", 0, 1, 0, kAuto, units::percentText, units::percentFromText},
+    {kMacro2, "Macro 2", 0, 1, 0, kAuto, units::percentText, units::percentFromText},
+    {kMacro3, "Macro 3", 0, 1, 0, kAuto, units::percentText, units::percentFromText},
+    {kMacro4, "Macro 4", 0, 1, 0, kAuto, units::percentText, units::percentFromText},
+    {kWheel, "Wheel", 0, 1, 0, kAuto, units::percentText, units::percentFromText},
+    {kModScale, "Mod depth", 0, 1, 1, kAuto, units::percentText, units::percentFromText},
+    {kRoute1Source, "1 Source", 0, 17, 0, kEnum, namedText<sources>, namedFromText<sources>},
+    {kRoute1Dest, "1 Target", 0, 43, 0, kEnum, namedText<destinations>, namedFromText<destinations>},
+    {kRoute1Depth, "1 Depth", -1, 1, 0, kAuto, bipolarText, bipolarFromText},
+    {kRoute2Source, "2 Source", 0, 17, 0, kEnum, namedText<sources>, namedFromText<sources>},
+    {kRoute2Dest, "2 Target", 0, 43, 0, kEnum, namedText<destinations>, namedFromText<destinations>},
+    {kRoute2Depth, "2 Depth", -1, 1, 0, kAuto, bipolarText, bipolarFromText},
+    {kRoute3Source, "3 Source", 0, 17, 0, kEnum, namedText<sources>, namedFromText<sources>},
+    {kRoute3Dest, "3 Target", 0, 43, 0, kEnum, namedText<destinations>, namedFromText<destinations>},
+    {kRoute3Depth, "3 Depth", -1, 1, 0, kAuto, bipolarText, bipolarFromText},
+    {kRoute4Source, "4 Source", 0, 17, 0, kEnum, namedText<sources>, namedFromText<sources>},
+    {kRoute4Dest, "4 Target", 0, 43, 0, kEnum, namedText<destinations>, namedFromText<destinations>},
+    {kRoute4Depth, "4 Depth", -1, 1, 0, kAuto, bipolarText, bipolarFromText},
+    {kRoute5Source, "5 Source", 0, 17, 0, kEnum, namedText<sources>, namedFromText<sources>},
+    {kRoute5Dest, "5 Target", 0, 43, 0, kEnum, namedText<destinations>, namedFromText<destinations>},
+    {kRoute5Depth, "5 Depth", -1, 1, 0, kAuto, bipolarText, bipolarFromText},
+    {kRoute6Source, "6 Source", 0, 17, 0, kEnum, namedText<sources>, namedFromText<sources>},
+    {kRoute6Dest, "6 Target", 0, 43, 0, kEnum, namedText<destinations>, namedFromText<destinations>},
+    {kRoute6Depth, "6 Depth", -1, 1, 0, kAuto, bipolarText, bipolarFromText},
+    {kRoute7Source, "7 Source", 0, 17, 0, kEnum, namedText<sources>, namedFromText<sources>},
+    {kRoute7Dest, "7 Target", 0, 43, 0, kEnum, namedText<destinations>, namedFromText<destinations>},
+    {kRoute7Depth, "7 Depth", -1, 1, 0, kAuto, bipolarText, bipolarFromText},
+    {kRoute8Source, "8 Source", 0, 17, 0, kEnum, namedText<sources>, namedFromText<sources>},
+    {kRoute8Dest, "8 Target", 0, 43, 0, kEnum, namedText<destinations>, namedFromText<destinations>},
+    {kRoute8Depth, "8 Depth", -1, 1, 0, kAuto, bipolarText, bipolarFromText},
 };
 
+// Each consecutive pair of encoders owns one column. Odd-numbered
+// encoders control the upper row, even-numbered encoders the lower row.
+// Keep the CLAP parameter IDs and the page IDs independent of this order.
 const RemotePage kSynthPages[] = {
-    {"Sound", {kOsc1, kOsc2, kDetune, kCutoff, kResonance, kLevel, kNone, kNone}},
+    {"Sound", {kOsc1, kCutoff, kOsc2, kResonance, kDetune, kLevel, kNone, kNone}},
     {"Mix", {kMix1, kMix2, kSub, kNoise, kDrive, kMode, kNone, kNone}},
-    {"Envelope", {kAttack, kDecay, kSustain, kRelease, kFilterEnv, kKeyTrack, kNone, kNone}},
-    {"Motion", {kGlide, kLfoRate, kLfoPitch, kLfoFilter, kPulse, kLfoSync, kNone, kNone}},
+    {"Amp Env", {kAttack, kDecay, kSustain, kRelease, kFilterEnv, kKeyTrack, kNone, kNone}},
+    {"LFO", {kLfoRate, kLfoSync, kLfoPitch, kLfoFilter, kGlide, kPulse, kNone, kNone}},
     {"Drive", {kDriveCurve, kDrive, kCutoff, kResonance, kSub, kLevel, kNone, kNone}},
     {"Dynamics", {kInputTrim, kVelocityFilter, kCutoff, kFilterEnv, kDrive, kLevel, kNone, kNone}},
-    {"Articulation", {kPitchStart, kPitchDecay, kOsc2Phase, kTrigger, kGlide, kAttack, kNone, kNone}},
-    {"Contour", {kFilterDecay, kFilterEnv, kCutoff, kResonance, kLfoPhase, kNoteBlend, kNone, kNone}},
-    {"Harmony", {kOsc2Interval, kDetune, kMix2, kSubInterval, kSub, kTuning, kNone, kNone}},
+    {"Trigger", {kPitchStart, kPitchDecay, kOsc2Phase, kTrigger, kGlide, kAttack, kNone, kNone}},
+    {"Filter Env", {kFilterDecay, kFilterEnv, kCutoff, kResonance, kLfoPhase, kNoteBlend, kNone, kNone}},
+    {"Tuning", {kOsc2Interval, kSubInterval, kMix2, kSub, kDetune, kTuning, kNone, kNone}},
+    {"Osc 1", {kOsc1, kOsc1Shape, kOsc1Morph, kMix1, kOsc1Warp, kOsc1WarpAmount, kNone, kNone}},
+    {"Osc 2", {kOsc2, kOsc2Shape, kOsc2Morph, kMix2, kOsc2Warp, kOsc2WarpAmount, kNone, kNone}},
+    {"Sub + Noise", {kSubShape, kSubWidth, kSubInterval, kSub, kNoiseColour, kNoise, kNone, kNone}},
+    {"Unison 1", {kUni1Count, kUni1Detune, kUni1Blend, kUni1Width, kUni1Phase, kUni1Pan, kNone, kNone}},
+    {"Unison 2", {kUni2Count, kUni2Detune, kUni2Blend, kUni2Width, kUni2Phase, kUni2Pan, kNone, kNone}},
+    {"Filter A", {kFilterA, kADrive, kCutoff, kResonance, kAFm, kAWet, kNone, kNone}},
+    {"Filter B", {kFilterB, kBDrive, kBCutoff, kBRes, kRouting, kBWet, kNone, kNone}},
+    {"Env 2", {kEnv2Delay, kEnv2Attack, kEnv2Hold, kEnv2Decay, kEnv2Sustain, kEnv2Release, kNone, kNone}},
+    {"Env 3", {kEnv3Delay, kEnv3Attack, kEnv3Hold, kEnv3Decay, kEnv3Sustain, kEnv3Release, kNone, kNone}},
+    {"LFO 2-4", {kLfo2Shape, kLfo2Rate, kLfo3Shape, kLfo3Rate, kLfo4Shape, kLfo4Rate, kNone, kNone}},
+    {"Macros", {kMacro1, kMacro2, kMacro3, kMacro4, kWheel, kModScale, kNone, kNone}},
+    {"Routes 1 + 2", {kRoute1Source, kRoute2Source, kRoute1Dest, kRoute2Dest, kRoute1Depth, kRoute2Depth, kNone, kNone}},
+    {"Routes 3 + 4", {kRoute3Source, kRoute4Source, kRoute3Dest, kRoute4Dest, kRoute3Depth, kRoute4Depth, kNone, kNone}},
+    {"Routes 5 + 6", {kRoute5Source, kRoute6Source, kRoute5Dest, kRoute6Dest, kRoute5Depth, kRoute6Depth, kNone, kNone}},
+    {"Routes 7 + 8", {kRoute7Source, kRoute8Source, kRoute7Dest, kRoute8Dest, kRoute7Depth, kRoute8Depth, kNone, kNone}},
 };
+static_assert(sizeof kSynthPages / sizeof *kSynthPages == kSynthBanks);
 
 const char* const kSynthFeatures[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER,
                                       CLAP_PLUGIN_FEATURE_STEREO, nullptr};
@@ -405,13 +646,13 @@ const clap_plugin_descriptor_t kSynthDescriptor = {
     "",
     "",
     "",
-    "0.6.6",
+    "0.7.0",
     "Monophonic subtractive synthesizer laid out for ARM NEON",
     kSynthFeatures};
 
 namespace
 {
-const PluginDef kSynthDef = {&kSynthDescriptor, kSynthParams, paramCountOf(kSynthParams), kSynthPages, 9, false, 1};
+const PluginDef kSynthDef = {&kSynthDescriptor, kSynthParams, paramCountOf(kSynthParams), kSynthPages, kSynthBanks, false, 1};
 }
 
 Synth::Synth(const clap_host_t* host) : PluginBase(host, kSynthDef) {}
@@ -454,7 +695,7 @@ void Synth::onReset()
     smoothDrive_ = valueOf(kDriveCurve) != 0.f;
     sources_.smooth.snap(smoothDrive_ ? 1.f : 0.f);
     level_.snap(outputGain());
-    inputTrim_ = units::gain(value(synthIndex(kInputTrim)));
+    inputTrim_ = units::gain(appliedValue(synthIndex(kInputTrim)));
     velocityDepth_ = valueOf(kVelocityFilter) / kPressureOctaves;
     mix1_ = valueOf(kMix1);
     mix2_ = valueOf(kMix2);
@@ -495,12 +736,36 @@ void Synth::onReset()
     nextOsc2_ = intervalRatio(osc2Interval_, pure_);
     nextSub_ = intervalRatio(subInterval_, pure_);
     updateLfoInc();
+    for (int i = 0; i < 2; ++i)
+    {
+        warp_.osc[i] = {};
+        warp_.osc[i].shape = valueOf(i ? kOsc2Shape : kOsc1Shape);
+        warp_.osc[i].morph = valueOf(i ? kOsc2Morph : kOsc1Morph);
+        warp_.osc[i].mode = choice(valueOf(i ? kOsc2Warp : kOsc1Warp), kWarpModes);
+        warp_.osc[i].amount = valueOf(i ? kOsc2WarpAmount : kOsc1WarpAmount);
+    }
+    for (int i = 0; i < 2; ++i)
+    {
+        auto& w = warp_.osc[i];
+        const int wave = prepareShape(w, i ? wave2_ : wave1_);
+        tuneWarp(w, wave, 0, phaseOf(Sources::pulseWidth(sources_.pulse.value())));
+    }
+    warp_.subShape = static_cast<int>(valueOf(kSubShape));
+    warp_.subPw = phaseOf(subWidth(valueOf(kSubWidth)));
+    warp_.noiseColour = static_cast<int>(valueOf(kNoiseColour));
+    warp_.low = warp_.mid = warp_.high = 0.f;
+    for (uint32_t i = kUni1Count; i <= kSynthParamCount; ++i)
+        stereo_.param[i] = valueOf(static_cast<SynthParam>(i));
+    stereo_.running = false;
+    stereo_.refresh();
+    featured_ = warp_.active() || stereo_.enabled;
     clearVoices();
 }
 
 // Fold trim into the four existing 10 ms ramps. A trim change leaves the stored
 // mix and the filter opening alone. The output Level remains independent.
-void Synth::setSourceLevels(bool snap)
+KERF_AUDIO_SHIFT(setSourceLevels)
+KERF_AUDIO_CODE(setSourceLevels) void Synth::setSourceLevels(bool snap)
 {
     auto set = [&](Ramp& ramp, float amount) {
         if (snap)
@@ -514,7 +779,8 @@ void Synth::setSourceLevels(bool snap)
     set(sources_.noise, noise_);
 }
 
-void Synth::onParamChanged(uint32_t index, double v)
+KERF_AUDIO_SHIFT(onParamChanged)
+KERF_AUDIO_CODE(onParamChanged) void Synth::onParamChanged(uint32_t index, double v)
 {
     // PluginBase already rounded and clamped every stepped value.
     // The event slicer verifies the contiguous id layout at compile time.
@@ -522,6 +788,12 @@ void Synth::onParamChanged(uint32_t index, double v)
     if (hostScreen_)
         screenChanged();
     const clap_id id = index + 1;
+    // A range test, not switch cases: features added later leave this function's code as it is.
+    if (id >= kFirstFeatureParam)
+    {
+        featureParamChanged(id, v);
+        return;
+    }
     switch (id)
     {
     case kLevel:
@@ -672,7 +944,8 @@ float settleCoeff(double frames, double depth)
 } // namespace
 
 // Latch release into the voice only at note-off, even when it changes during a tail.
-void Synth::updateRate(clap_id id, float value)
+KERF_AUDIO_SHIFT(updateRate)
+KERF_AUDIO_CODE(updateRate) void Synth::updateRate(clap_id id, float value)
 {
     if (id == kSustain)
     {
@@ -688,7 +961,8 @@ void Synth::updateRate(clap_id id, float value)
         releaseStep_ = settleCoeff(frames, 8.5);
 }
 
-float Synth::decayMultiplier(float amount) const
+KERF_AUDIO_SHIFT(decayMultiplier)
+KERF_AUDIO_CODE(decayMultiplier) float Synth::decayMultiplier(float amount) const
 {
     // The indicated duration takes the initial value down to one percent.
     const double frames = units::seconds(amount) * sampleRate_;
@@ -734,7 +1008,8 @@ void Synth::clearVoices()
     screenChanged();
 }
 
-void Synth::advanceControls(uint32_t n)
+KERF_AUDIO_SHIFT(advanceControls)
+KERF_AUDIO_CODE(advanceControls) void Synth::advanceControls(uint32_t n)
 {
     cutoff_.advance(n);
     resonance_.advance(n);
@@ -745,7 +1020,8 @@ void Synth::advanceControls(uint32_t n)
     lfoFilter_.advance(n);
 }
 
-bool Synth::voiceRampsSettled() const
+KERF_AUDIO_SHIFT(voiceRampsSettled)
+KERF_AUDIO_CODE(voiceRampsSettled) bool Synth::voiceRampsSettled() const
 {
     if (! rampsMoving_)
         return true;
@@ -757,12 +1033,13 @@ bool Synth::voiceRampsSettled() const
     return done;
 }
 
+KERF_AUDIO_SHIFT(cutoffHz)
 #if defined(__arm__) && ! defined(__aarch64__)
 // Align the sweep conversion and its double-precision literal pool
 // to the unit's 32-byte instruction and data cache lines.
 __attribute__((aligned(32)))
 #endif
-float Synth::cutoffHz(float v) const
+KERF_AUDIO_CODE(cutoffHz) float Synth::cutoffHz(float v) const
 {
     if (v != lastCutoff_)
     {
@@ -772,10 +1049,11 @@ float Synth::cutoffHz(float v) const
     return cutoffHz_;
 }
 
-clap_process_status Synth::onProcess(const clap_process_t* p)
+KERF_AUDIO_SHIFT(onProcess)
+KERF_AUDIO_CODE(onProcess) clap_process_status Synth::onProcess(const clap_process_t* p)
 {
-    if (p->transport && (p->transport->flags & CLAP_TRANSPORT_HAS_TEMPO) && std::isfinite(p->transport->tempo)
-        && p->transport->tempo > 0.0)
+    if (p->transport && (p->transport->flags & CLAP_TRANSPORT_HAS_TEMPO) && p->transport->tempo != tempo_
+        && std::isfinite(p->transport->tempo) && p->transport->tempo > 0.0)
     {
         const double clamped = std::clamp(p->transport->tempo, 1.0, 1000.0);
         if (clamped != tempo_)
@@ -786,7 +1064,8 @@ clap_process_status Synth::onProcess(const clap_process_t* p)
         }
     }
 
-    if (p->audio_outputs_count < 1 || p->audio_outputs == nullptr || p->audio_outputs[0].data32 == nullptr
+    if (p->audio_outputs_count < 1 || p->audio_outputs == nullptr || !p->audio_outputs[0].channel_count
+        || p->audio_outputs[0].data32 == nullptr
         || p->audio_outputs[0].data32[0] == nullptr
         || (p->audio_outputs[0].channel_count > 1 && p->audio_outputs[0].data32[1] == nullptr))
         return CLAP_PROCESS_ERROR;
@@ -806,7 +1085,8 @@ clap_process_status Synth::onProcess(const clap_process_t* p)
     return mask == 0 && rampsSettled() ? CLAP_PROCESS_SLEEP : CLAP_PROCESS_CONTINUE;
 }
 
-void Synth::handle(const clap_event_header_t* e, const clap_output_events_t* out)
+KERF_AUDIO_SHIFT(handle)
+KERF_AUDIO_CODE(handle) void Synth::handle(const clap_event_header_t* e, const clap_output_events_t* out)
 {
     if (e->space_id != CLAP_CORE_EVENT_SPACE_ID)
         return;
@@ -900,7 +1180,8 @@ void Synth::retrigger(float targetSemi, bool keepPitch)
         voice_.currentSemi = targetSemi;
 }
 
-void Synth::adopt(const VoiceId& note, bool retriggerNote)
+KERF_AUDIO_SHIFT(adopt)
+KERF_AUDIO_CODE(adopt) void Synth::adopt(const VoiceId& note, bool retriggerNote)
 {
     // A fresh phrase has no previous signal. Connecting an occupied voice
     // uses the actual last output, including any partly finished blend.
@@ -919,7 +1200,8 @@ void Synth::adopt(const VoiceId& note, bool retriggerNote)
         voice_.until = 0;
 }
 
-void Synth::noteOn(const clap_event_note_t& n, const clap_output_events_t* out)
+KERF_AUDIO_SHIFT(noteOn)
+KERF_AUDIO_CODE(noteOn) void Synth::noteOn(const clap_event_note_t& n, const clap_output_events_t* out)
 {
     if (n.port_index != 0 || n.channel < 0 || n.channel >= 16 || n.key < 0 || n.key > 127)
         return;
@@ -949,7 +1231,8 @@ void Synth::noteOn(const clap_event_note_t& n, const clap_output_events_t* out)
     adopt(h, ! sounding || trigger_ == Retrigger || (trigger_ == Auto && glideCoeff_ == 0.f));
 }
 
-void Synth::noteOff(const clap_event_note_t& n, bool choke, const clap_output_events_t* out)
+KERF_AUDIO_SHIFT(noteOff)
+KERF_AUDIO_CODE(noteOff) void Synth::noteOff(const clap_event_note_t& n, bool choke, const clap_output_events_t* out)
 {
     const bool soundingDropped = voice_.stage != kEnvOff && matches(sounding_, n.port_index, n.channel, n.key, n.note_id);
     int kept = 0;
@@ -987,7 +1270,8 @@ void Synth::noteOff(const clap_event_note_t& n, bool choke, const clap_output_ev
     }
 }
 
-void Synth::expression(const clap_event_note_expression_t& n)
+KERF_AUDIO_SHIFT(expression)
+KERF_AUDIO_CODE(expression) void Synth::expression(const clap_event_note_expression_t& n)
 {
     const bool tuning = n.expression_id == CLAP_NOTE_EXPRESSION_TUNING;
     if ((! tuning && n.expression_id != CLAP_NOTE_EXPRESSION_PRESSURE) || ! std::isfinite(n.value) ||
@@ -1026,213 +1310,13 @@ void Synth::expression(const clap_event_note_expression_t& n)
 
 namespace
 {
-// Clear common host and control spans in place without calling the C library.
-// No alignment beyond the host's float alignment is required.
-inline void clearAudio(float* dst, uint32_t count)
-{
-#if defined(__ARM_NEON)
-    const auto zero = vdupq_n_f32(0.f);
-#if defined(__arm__) && ! defined(__aarch64__)
-    // A pair of NEON stores clears one period without scalar pointer arithmetic.
-    // No alignment hint: some hosts supply only float alignment.
-    if (count >= 16)
-    {
-        uint32_t groups = count / 16;
-        asm volatile("veor q0, q0, q0\n\t"
-                     "veor q1, q1, q1\n\t"
-                     "1: vst1.32 {d0-d3}, [%0]!\n\t"
-                     "subs %1, %1, #1\n\t"
-                     "vst1.32 {d0-d3}, [%0]!\n\t"
-                     "bne 1b"
-                     : "+r"(dst), "+r"(groups) : : "q0", "q1", "cc", "memory");
-        count &= 15;
-        if (! count)
-            return;
-    }
-#else
-    while (count >= 16)
-    {
-        vst1q_f32(dst, zero);
-        vst1q_f32(dst + 4, zero);
-        vst1q_f32(dst + 8, zero);
-        vst1q_f32(dst + 12, zero);
-        dst += 16;
-        count -= 16;
-    }
-#endif
-    if (count & 8)
-    {
-        vst1q_f32(dst, zero);
-        vst1q_f32(dst + 4, zero);
-        dst += 8;
-    }
-    if (count & 4)
-    {
-        vst1q_f32(dst, zero);
-        dst += 4;
-    }
-    if (count & 2)
-    {
-        vst1_f32(dst, vget_low_f32(zero));
-        dst += 2;
-    }
-    if (count & 1)
-        *dst = 0.f;
-#else
-    std::memset(dst, 0, sizeof(float) * count);
-#endif
-}
-
-template <bool Moving>
-void applyLevel(float* dstL, float* dstR, uint32_t count, Ramp& level)
-{
-    // Linear through a normal note. A resonant peak eases into a ceiling near full scale.
-    auto soften = [](float x) {
-        const float ax = std::fabs(x);
-        if (ax <= 0.5f)
-            return x;
-        const float over = ax - 0.5f;
-        const float y = 0.5f + over / (1.f + over * 1.5f);
-        return x < 0.f ? -y : y;
-    };
-    // The instrument is centered. Fan out the processed mono voice to both channels here.
-    const bool mono = dstL == dstR;
-    uint32_t i = 0;
-#if defined(__ARM_NEON)
-    // Test a full control period with a single transfer from NEON. Only
-    // groups that cross the knee need any scalar divisions.
-    auto underKnee = [](float32x4_t peak) {
-        const float32x2_t pair = vmax_f32(vget_low_f32(peak), vget_high_f32(peak));
-        // Positive float magnitudes have the same order as their unsigned bits.
-        return vget_lane_u32(vreinterpret_u32_f32(vpmax_f32(pair, pair)), 0) <= 0x3f000000u;
-    };
-    auto write4 = [&](uint32_t at, float32x4_t x) {
-        vst1q_f32(dstL + at, x);
-        // The mono fallback aliases the same sample, as in the 16-frame loop.
-        vst1q_f32(dstR + at, x);
-    };
-    auto shape4 = [&](uint32_t at, float32x4_t x) {
-        if (__builtin_expect(underKnee(vabsq_f32(x)), 1))
-            write4(at, x);
-        else
-        {
-            // Limit magnitudes, then copy all four signs in one operation.
-            // Quiet lanes keep their exact bits and avoid scalar division.
-            alignas(16) float group[4];
-            vst1q_f32(group, vabsq_f32(x));
-            for (auto& value : group)
-            {
-                if (value > .5f)
-                {
-                    const float over = value - .5f;
-                    value = .5f + over / (1.f + over * 1.5f);
-                }
-            }
-            write4(at, vbslq_f32(vdupq_n_u32(0x80000000u), x, vld1q_f32(group)));
-        }
-    };
-    if constexpr (Moving)
-    {
-        for (; i + 4 <= count; i += 4)
-        {
-            alignas(16) float gains[4];
-            level.next4(gains);
-            shape4(i, vmulq_f32(vld1q_f32(dstL + i), vld1q_f32(gains)));
-        }
-    }
-    else
-    {
-        const auto vg = vdupq_n_f32(level.value());
-#if defined(__arm__) && ! defined(__aarch64__)
-        // Stream whole periods while the signal is in the linear region.
-        // On a hot period stop before either store and shape the four
-        // already scaled groups. Inputs can be only float aligned.
-        while (i + 16 <= count)
-        {
-            float* left = dstL + i;
-            float* right = dstR + i;
-            uint32_t groups = (count - i) / 16;
-            uint32_t peak;
-            register float32x4_t a asm("q0"), b asm("q1"), c asm("q2"), d asm("q3");
-            asm volatile("1: vldmia %[l], {d0-d7}\n\t"
-                         "vmul.f32 q0, q0, %q[g]\n\t"
-                         "vmul.f32 q1, q1, %q[g]\n\t"
-                         "vmul.f32 q2, q2, %q[g]\n\t"
-                         "vmul.f32 q3, q3, %q[g]\n\t"
-                         "vabs.f32 q8, q0\n\t"
-                         "vabs.f32 q9, q1\n\t"
-                         "vabs.f32 q10, q2\n\t"
-                         "vabs.f32 q11, q3\n\t"
-                         "vmax.f32 q8, q8, q9\n\t"
-                         "vmax.f32 q10, q10, q11\n\t"
-                         "vmax.f32 q8, q8, q10\n\t"
-                         "vmax.f32 d16, d16, d17\n\t"
-                         "vpmax.f32 d16, d16, d16\n\t"
-                         "vmov.32 %[peak], d16[0]\n\t"
-                         "cmp %[peak], #0x3f000000\n\t"
-                         "bhi 2f\n\t"
-                         "vstmia %[l]!, {d0-d7}\n\t"
-                         "subs %[groups], %[groups], #1\n\t"
-                         "vstmia %[r]!, {d0-d7}\n\t"
-                         "bne 1b\n\t"
-                         "2:"
-                         : [l] "+&r"(left), [r] "+&r"(right), [groups] "+&r"(groups), [peak] "=&r"(peak),
-                           "=&w"(a), "=&w"(b), "=&w"(c), "=&w"(d)
-                         : [g] "w"(vg)
-                         : "q8", "q9", "q10", "q11", "cc", "memory");
-            // Skip the tail when the linear loop wrote every frame.
-            if (! groups && (count & 15u) == 0)
-                return;
-            i = static_cast<uint32_t>(left - dstL);
-            if (! groups)
-                break;
-            shape4(i, a);
-            shape4(i + 4, b);
-            shape4(i + 8, c);
-            shape4(i + 12, d);
-            i += 16;
-        }
-#else
-        for (; i + 16 <= count; i += 16)
-        {
-            const float32x4_t a = vmulq_f32(vld1q_f32(dstL + i), vg);
-            const float32x4_t b = vmulq_f32(vld1q_f32(dstL + i + 4), vg);
-            const float32x4_t c = vmulq_f32(vld1q_f32(dstL + i + 8), vg);
-            const float32x4_t d = vmulq_f32(vld1q_f32(dstL + i + 12), vg);
-            const auto ab = vmaxq_f32(vabsq_f32(a), vabsq_f32(b));
-            const auto cd = vmaxq_f32(vabsq_f32(c), vabsq_f32(d));
-            if (__builtin_expect(underKnee(vmaxq_f32(ab, cd)), 1))
-            {
-                write4(i, a);
-                write4(i + 4, b);
-                write4(i + 8, c);
-                write4(i + 12, d);
-            }
-            else
-            {
-                shape4(i, a);
-                shape4(i + 4, b);
-                shape4(i + 8, c);
-                shape4(i + 12, d);
-            }
-        }
-#endif
-        for (; i + 4 <= count; i += 4)
-            shape4(i, vmulq_f32(vld1q_f32(dstL + i), vg));
-    }
-#endif
-    for (; i < count; ++i)
-    {
-        dstL[i] = soften(dstL[i] * (Moving ? level.next() : level.value()));
-        if (! mono)
-            dstR[i] = dstL[i];
-    }
-}
+#include "synth_output.h"
 } // namespace
 
 // A short smoothstep from the last output to the incoming note. The blend
 // ends at the dry signal with zero slope and never needs a second voice.
-void Synth::blendNotes(float* left, float* right, uint32_t n)
+KERF_AUDIO_SHIFT(blendNotes)
+KERF_AUDIO_CODE(blendNotes) void Synth::blendNotes(float* left, float* right, uint32_t n)
 {
     const uint32_t count = std::min(n, blendLeft_);
     uint32_t i = 0;
@@ -1262,7 +1346,8 @@ void Synth::blendNotes(float* left, float* right, uint32_t n)
     blendLeft_ -= count;
 }
 
-void Synth::render(float* left, float* right, uint32_t frames, uint32_t time, const clap_output_events_t* out)
+KERF_AUDIO_SHIFT(render)
+KERF_AUDIO_CODE(render) void Synth::render(float* left, float* right, uint32_t frames, uint32_t time, const clap_output_events_t* out)
 {
     const bool mono = left == right;
     auto fill = [&](Frame& f, bool tunes) {
@@ -1338,6 +1423,12 @@ void Synth::render(float* left, float* right, uint32_t frames, uint32_t time, co
             renderPrepared(voice_, sounding_, prepared_, n, static_cast<float>(sampleRate_), left, ends, &endCount);
         else
         {
+            // A feature keeps the prepared block invalid from the edit that turns it on, so this is the first span.
+            if (featured_)
+            {
+                renderFeatures(left, right, frames, time, out);
+                return;
+            }
             const bool settled = ! rampsMoving_ || voiceRampsSettled();
             // Pitch and filter controls are sampled only on voice ticks. Render a partial
             // period up to the next tick or a full period starting at the current tick.
@@ -1439,16 +1530,16 @@ const clap_plugin_preset_load_t kPresetLoad = {presetFromLocation};
 
 bool Synth::loadPreset(const char* key)
 {
-    for (uint32_t i = 0; i < kSynthPresetCount; ++i)
-        if (! std::strcmp(kSynthPresets[i].key, key))
-        {
-            setAllFromMain(kSynthPresets[i].values);
-            if (hostParams_)
-                hostParams_->rescan(host_, CLAP_PARAM_RESCAN_VALUES);
-            if (hostPresetLoad_)
-                hostPresetLoad_->loaded(host_, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, key);
-            return true;
-        }
+    double patch[kSynthParamCount];
+    if (factoryPatch(key, kSynthParams, patch))
+    {
+        setAllFromMain(patch);
+        if (hostParams_)
+            hostParams_->rescan(host_, CLAP_PARAM_RESCAN_VALUES);
+        if (hostPresetLoad_)
+            hostPresetLoad_->loaded(host_, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, key);
+        return true;
+    }
     if (hostPresetLoad_)
         hostPresetLoad_->on_error(host_, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, key, 0, "no such preset");
     return false;

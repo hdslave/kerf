@@ -54,7 +54,7 @@ struct PluginDef
     uint8_t stateVersion; // the first byte of the saved state; raise it when the meaning of a saved value changes
 };
 
-constexpr uint32_t kMaxParams = 40;
+constexpr uint32_t kMaxParams = 192;
 constexpr uint32_t kMaxFrames = 64; // the largest block: hosts call activate(rate, 1, 64) (SPEC 3, Audio)
 
 // The number of parameters in a table, for PluginDef::paramCount; a table larger than kMaxParams does not compile.
@@ -133,6 +133,8 @@ class PluginBase
     // Sets every parameter at once, e.g. from a bundled preset [main]. Values are clamped to their ranges.
     void setAllFromMain(const double* values);
 
+    // Read the same audio-thread snapshot for reset and change detection.
+    double appliedValue(uint32_t i) const { return applied_[i]; }
     const clap_host_t* host_;
     const clap_host_params_t* hostParams_ = nullptr;
     const clap_host_preset_load_t* hostPresetLoad_ = nullptr;
@@ -143,10 +145,13 @@ class PluginBase
   private:
     int findParam(clap_id id) const;
     void syncParams();
-    // Only main-thread edits need a scan. Host events are already applied on the audio thread.
-    std::atomic<bool> editsPending_{false};
     uint8_t queuedGestures_[2]{}; // [main] one-based parameter indices, at most both axes of a pad
+    // One bit per six parameters. A preset only incurs audio-thread work
+    // for groups that changed. Fast host events are already applied.
+    static_assert(kMaxParams <= 32 * 6 && std::atomic<uint32_t>::is_always_lock_free);
+    std::atomic<uint32_t> editsPending_{0};
     bool sendScreenEdits(const clap_output_events_t* out); // false if the host ran out of room
+    void supersedePending(const clap_input_events_t* in, uint32_t stop);
     void setFromHost(uint32_t index, double value);
     double clamp(uint32_t index, double value) const;
     bool saveState(const clap_ostream_t* stream) const;
@@ -161,11 +166,11 @@ class PluginBase
         uint8_t index;
     };
     static constexpr uint32_t kQueueSize = 256;
-    ScreenEdit queue_[kQueueSize];
     std::atomic<uint32_t> queueWrite_{0}, queueRead_{0};
     std::atomic<uint32_t> patch_{0};
     bool sentBegin_[kMaxParams]{}; // consumer only, including across partial flushes
     std::atomic<bool> rescanAfterDrain_{false};
+    ScreenEdit queue_[kQueueSize];
 
     const PluginDef& def_;
     std::atomic<double> values_[kMaxParams];
@@ -188,11 +193,20 @@ void PluginBase::slices(const clap_process_t* p, Render&& render, Handle&& handl
         return true;
     }(), "Audio parameter ids must follow their table order");
     const uint32_t frames = p->frames_count;
-    const uint32_t count = p->in_events ? p->in_events->size(p->in_events) : 0;
+    const auto* input = p->in_events;
+    const uint32_t count = input ? input->size(input) : 0;
+    // A sustained note usually arrives without events. Keep its two
+    // output pointers and frame count out of the event loop.
+    if (!count)
+    {
+        if (frames)
+            render(0, frames);
+        return;
+    }
     uint32_t frame = 0;
     for (uint32_t i = 0; i < count; ++i)
     {
-        const auto* e = p->in_events->get(p->in_events, i);
+        const auto* e = input->get(input, i);
         // Repeated step locks do not restart a ramp. Keep the host write, but leave the
         // render span intact. Compare only after handling every preceding event in order.
         int index = -1;

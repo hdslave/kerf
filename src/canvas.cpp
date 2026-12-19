@@ -4,6 +4,9 @@
 
 #include <algorithm>
 #include <cstdlib>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 namespace kerf
 {
@@ -31,9 +34,41 @@ Canvas::Canvas(uint32_t* pixels, int width, int height, int stride)
 {
 }
 
+// Most panel pixels are long opaque runs. Store a complete pair of
+// 32-byte lines per iteration, even on surfaces with a padded stride.
+static inline void span(uint32_t* out, int n, uint32_t color)
+{
+#if defined(__ARM_NEON)
+    const auto block = vdupq_n_u32(color);
+    for (; n >= 16; n -= 16, out += 16)
+    {
+        vst1q_u32(out, block);
+        vst1q_u32(out + 4, block);
+        vst1q_u32(out + 8, block);
+        vst1q_u32(out + 12, block);
+    }
+    for (; n >= 4; n -= 4, out += 4)
+        vst1q_u32(out, block);
+    if (n & 2)
+    {
+        vst1_u32(out, vget_low_u32(block));
+        out += 2;
+    }
+    if (n & 1)
+        *out = color;
+#else
+    std::fill_n(out, n, color);
+#endif
+}
+
 void Canvas::fill(const Rect& r, uint32_t c)
 {
-    const Rect a = r.intersect(clip_);
+    const int x = std::max(r.x, clip_.x), y = std::max(r.y, clip_.y);
+    const int w = std::min(r.x + r.w, clip_.x + clip_.w) - x;
+    const int h = std::min(r.y + r.h, clip_.y + clip_.h) - y;
+    if (w <= 0 || h <= 0)
+        return;
+    const Rect a{x, y, w, h};
     // Grids, traces and response bars are mostly one or two pixels wide.
     const unsigned start = unsigned(a.y) * stride_ + a.x;
     if (a.w <= 2)
@@ -48,7 +83,52 @@ void Canvas::fill(const Rect& r, uint32_t c)
     }
     else
         for (int i = 0; i < a.h; ++i)
-            std::fill_n(px_ + (start + unsigned(i) * stride_), a.w, c);
+            span(px_ + (start + unsigned(i) * stride_), a.w, c);
+}
+
+void Canvas::row(int x, int y, int end, uint32_t color)
+{
+    if (y < clip_.y || y >= clip_.y + clip_.h)
+        return;
+    x = std::max(x, clip_.x);
+    end = std::min(end, clip_.x + clip_.w);
+    if (end > x)
+        span(px_ + unsigned(y) * stride_ + x, end - x, color);
+}
+
+static inline void vertical(uint32_t* base, int stride, int j, int end, uint32_t color)
+{
+    for (; j + 3 < end; j += 4)
+    {
+        auto* p = base + unsigned(j) * stride;
+        p[0] = p[stride] = p[stride * 2] = p[stride * 3] = color;
+    }
+    for (; j < end; ++j)
+        base[unsigned(j) * stride] = color;
+}
+
+void Canvas::column(int x, int y, int end, uint32_t color)
+{
+    if (x >= clip_.x && x < clip_.x + clip_.w)
+        vertical(px_ + x, stride_, std::max(y, clip_.y), std::min(end, clip_.y + clip_.h), color);
+}
+
+// Adjacent bands under the response share one clipping test per column.
+// The four heights are ordered from top to bottom, with bottom exclusive.
+void Canvas::bands(int x, int top, int first, int second, int bottom, uint32_t a, uint32_t b, uint32_t c)
+{
+    if (x < clip_.x || x >= clip_.x + clip_.w)
+        return;
+    if (top < clip_.y || bottom > clip_.y + clip_.h)
+    {
+        column(x, top, first, a);
+        column(x, first, second, b);
+        column(x, second, bottom, c);
+        return;
+    }
+    vertical(px_ + x, stride_, top, first, a);
+    vertical(px_ + x, stride_, first, second, b);
+    vertical(px_ + x, stride_, second, bottom, c);
 }
 
 void Canvas::blit565(int x, int y, const uint16_t* row, int width)
@@ -95,11 +175,45 @@ void Canvas::pixel(int x, int y, uint32_t fg, unsigned a)
     bg = blend(bg, fg, a);
 }
 
+// Thin background traces use a single opaque pixel. Keep antialiasing
+// and the heavier stroke for the actual waveform and response.
+void Canvas::wire(int x, int y, int x1, int y1, uint32_t color)
+{
+    if (y == y1)
+        return row(std::min(x, x1), y, std::max(x, x1) + 1, color);
+    const int dx = std::abs(x1 - x), sx = x < x1 ? 1 : -1;
+    const int dy = -std::abs(y1 - y), sy = y < y1 ? 1 : -1;
+    int error = dx + dy;
+    for (;;)
+    {
+        if (clip_.contains(x, y))
+            px_[unsigned(y) * stride_ + x] = color;
+        if (x == x1 && y == y1)
+            break;
+        const int e = error * 2;
+        if (e >= dy)
+        {
+            error += dy;
+            x += sx;
+        }
+        if (e <= dx)
+        {
+            error += dx;
+            y += sy;
+        }
+    }
+}
+
 void Canvas::line(int x, int y, int x1, int y1, uint32_t c)
 {
     // Two pixels wide, with fractional coverage on both edges. Advance on the longer axis.
     if (y == y1)
-        return fill({std::min(x, x1), y - 1, std::abs(x1 - x) + 1, 2}, c);
+    {
+        const int from = std::min(x, x1), to = std::max(x, x1) + 1;
+        row(from, y - 1, to, c);
+        row(from, y, to, c);
+        return;
+    }
     if (x == x1)
         return fill({x - 1, std::min(y, y1), 2, std::abs(y1 - y) + 1}, c);
     const bool steep = std::abs(y1 - y) > std::abs(x1 - x);
@@ -113,7 +227,27 @@ void Canvas::line(int x, int y, int x1, int y1, uint32_t c)
         std::swap(x, x1);
         std::swap(y, y1);
     }
-    const int step = (y1 - y) * 16384 / std::max(1, x1 - x);
+    const int dx = x1 - x, dy = (y1 - y) * 16384;
+    const int step = dx == 1 ? dy : dx == 4 ? dy / 4 : dy / dx;
+    // Test the bounding strip once. Near a panel boundary the slower
+    // pixel path still clips each fractional edge independently.
+    const int along = steep ? stride_ : 1, across = steep ? 1 : stride_;
+    const int lo = std::min(y, y1) - 1, hi = std::max(y, y1) + 1;
+    if (clip_.contains(steep ? lo : x, steep ? x : lo) &&
+        clip_.contains(steep ? hi : x1, steep ? x1 : hi))
+    {
+        int pos = y * 16384;
+        for (; x <= x1; ++x, pos += step)
+        {
+            auto* mid = px_ + unsigned(x) * along + unsigned(pos >> 14) * across;
+            const unsigned a = (pos >> 6) & 255;
+            mid[-across] = blend(mid[-across], c, 256 - a);
+            mid[0] = c;
+            if (a)
+                mid[across] = blend(mid[across], c, a);
+        }
+        return;
+    }
     for (int pos = y * 16384; x <= x1; ++x, pos += step)
     {
         const int mid = pos >> 14;
@@ -123,21 +257,6 @@ void Canvas::line(int x, int y, int x1, int y1, uint32_t c)
         dot(mid, 256);
         dot(mid + 1, frac);
     }
-}
-
-void Canvas::disc(int cx, int cy, int r, uint32_t c)
-{
-    // Only the outer pixel needs a fractional weight. Approximate its distance
-    // from the edge by linearising the squared radius over that one pixel.
-    const int inner = r * (r - 1), outer = r * (r + 1);
-    const int scale = 128 / std::max(1, r);
-    for (int y = -r; y <= r; ++y)
-        for (int x = -r; x <= r; ++x)
-        {
-            const int d = x * x + y * y;
-            if (d < outer)
-                pixel(cx + x, cy + y, c, d <= inner ? 256 : (outer - d) * scale);
-        }
 }
 
 int Canvas::textWidth(const char* s, Face face, int tracking)
@@ -171,7 +290,8 @@ int Canvas::text(int x, int y, const char* s, Face face, uint32_t c, int trackin
             {
                 const unsigned pair = panel_font::pixels[g.offset + i / 2];
                 const unsigned a = (pair >> ((i & 1) * 4)) & 15;
-                out[col] = blend(out[col], c, a * 17 + (a >> 3));
+                if (a)
+                    out[col] = a == 15 ? c : blend(out[col], c, a * 17 + (a >> 3));
             }
         }
         x += g.advance + (s[1] ? tracking : 0);

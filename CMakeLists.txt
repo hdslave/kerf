@@ -5,7 +5,7 @@
 #   Desktop:  cmake -S . -B build && cmake --build build
 #   The unit: cmake -S . -B build-unit -DCMAKE_TOOLCHAIN_FILE=cmake/sp16plugins-unit.cmake && cmake --build build-unit
 cmake_minimum_required(VERSION 3.16)
-project(Kerf VERSION 0.6.8 LANGUAGES C CXX)
+project(Kerf VERSION 0.7.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,18 +22,21 @@ sp16plugins_add_plugin(Kerf
   src/plugin_base.cpp
   src/canvas.cpp
   src/engine.cpp
+  src/engine_warp.cpp
   src/synth.cpp
+  src/synth_features.cpp
+  src/stereo.cpp
   src/synth_screen.cpp
   src/presets.cpp)
 
 # The sample kernel must not contract multiplies into a fused add. That would move the last bit off the scalar path.
-set_source_files_properties(src/engine.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+set_source_files_properties(src/engine.cpp src/engine_warp.cpp src/stereo.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(Kerf PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()
 
-add_executable(kerf-engine-test tests/engine_test.cpp src/engine.cpp)
+add_executable(kerf-engine-test tests/engine_test.cpp src/engine.cpp src/engine_warp.cpp)
 target_include_directories(kerf-engine-test PRIVATE src)
 target_compile_features(kerf-engine-test PRIVATE cxx_std_17)
 # Fixed load address so a QEMU plugin can mark the bench by the symbol's file address.

@@ -1,14 +1,16 @@
-# hdslave Kerf 0.6.8
+# hdslave Kerf 0.7.0 (development build)
 
 **Downloads** · [SP-16 0.6.8](https://github.com/hdslave/kerf/releases/download/v0.6.8/hdslave-Kerf-0.6.8-SP16.zip)
 
-**Current release 0.6.8**. Umber Saw and Flare Saw Alt add two saw bass voicings.
+**Current release 0.6.8** includes Umber Saw and Flare Saw Alt. The stereo stacks, filters, modulation matrix, new editor and 31 additional presets described here are in the 0.7.0 development build.
 
-A monophonic subtractive synthesizer for the Pioneer DJ TORAIZ SP-16, built to [sp16plugins](https://github.com/hdslave/sp16plugins) SPEC 0.2. The CLAP id is `com.hdslave.kerf` and the file is `Kerf.clap`. Both are permanent once a project has saved them. Kerf is a working name.
+**Try it in a minute.** Load Square Bass. Tap **Edit → Unison + Filter → Unison 1** and set K1 to **5 voices**. Widen the sound with K4. On **Filter A** choose **Ladder 24**. Open **Mod Matrix → Mod 1+2** and set K1 to **Env 2**. Tap **Pick** on K3 and tap **Cutoff**. Bring K5 up to **+28%**. Adjust the attack and decay on **Envelopes → Env 2** to hear the sweep change.
+
+A monophonic subtractive synthesizer with stereo output for the Pioneer DJ TORAIZ SP-16, built to [sp16plugins](https://github.com/hdslave/sp16plugins) SPEC 0.2. The CLAP id is `com.hdslave.kerf` and the file is `Kerf.clap`. Both are permanent once a project has saved them. Kerf is a working name.
 
 It is an original instrument. It is not a model of any commercial synthesizer.
 
-![Kerf on the SP-16 plug-in canvas with a held note, saw and square oscillators and the low-pass filter selected](docs/kerf-panel.png)
+![Kerf on the SP-16 plug-in canvas with Square Bass held, two square waves and the low-pass filter selected](docs/kerf-panel.png)
 
 ## What the core can actually do
 
@@ -17,10 +19,10 @@ The SP-16's i.MX 6Quad runs four Cortex-A9 cores at 996 MHz. Each core has a 32 
 The choices below are the ones that spend those limits on a subtractive voice instead of on overhead.
 
 - **Oscillators advance in four-sample groups.** Unsigned 32-bit phase counters wrap at one cycle. On the square bass path, one vector holds the three oscillator phases. If there are no edges in the group, the square mix needs just one calculation. Other waveforms use NEON across time. When a pulse width moves, each sample tests its own edge position. Muting oscillator 2 skips waveform work while its phase keeps running.
-- **The voice fits in 128 bytes.** The four 32-byte lines hold phases and steps, filter coefficients and targets, filter state with boost, envelope and centered gain, and the remaining control and noise state. On ARM, the mixer can advance four samples of automation together. The noise generator carries state across tuning periods. The recursive filter still runs in sample order. The voice writes directly to the left output. Only a silent tail needs clearing. One gain and ceiling pass writes the same signal to both channels.
+- **The original voice core fits in 128 bytes.** The four 32-byte lines hold phases and steps, filter coefficients and targets, filter state with boost, envelope and centered gain, and the remaining control and noise state. On ARM, the mixer can advance four samples of automation together. The noise generator carries state across tuning periods. The recursive filter still runs in sample order. The voice writes directly to the left output. Only a silent tail needs clearing. One gain and ceiling pass writes the centred signal to both channels. Stereo rendering uses additional instance storage, including four 4,096-sample delay lines for the comb filters. Changing a model discards delay history without clearing the buffers in the audio callback.
 - **The sample loop is multiply-then-add.** The file is compiled with `-ffp-contract=off`. A block that shares one control frame matches a block that repeats that frame on every sample, bit for bit.
 - **No wavetable.** A table big enough to be band-limited blows the data cache; that showed up as extra L1 misses on this core when it was tried in other plug-ins. Kerf's oscillators are PolyBLEP saws and DC-centered squares, and a PolyBLAMP triangle made from the phase. The 32-bit phase steps are computed with the pitch every 16 samples via `vcvtq_n_u32_f32`, and PolyBLEP/PolyBLAMP divides by the step only inside the cold edge path, so neither the inner loop nor the control tick pays for per-oscillator reciprocals.
-- **Pitch, the filter and the LFO stay out of the inner loop.** Every 16 frames of that voice's own life, not of the host's block, the voice retunes. `glibc`'s `exp2f` and `tanf` on the unit's library are thousands of instructions, so Kerf reuses detune and drive opening while the controls are steady and per-retune curves (oscillator 1 pitch and cutoff modulation) run in a single-beat 2-lane NEON `audioExp2_2` whose constants fit in one 32-byte L1D line, plus a reflected Taylor `tan`. Sixteen frames is short enough that a host splitting the block anywhere from 1 to 64 frames hears the same signal. A fresh set of coefficients always takes a real tuning tick. When the pitch, filter and modulation inputs are stationary, a voice can then reuse those targets across callbacks. The LFO keeps running while its depth is zero. Changing the voicing, pitch bend or filter invalidates the relevant cached values.
+- **Control-rate tuning runs every 16 samples.** Every 16 frames of that voice's own life, not of the host's block, the voice retunes. `glibc`'s `exp2f` and `tanf` on the unit's library are thousands of instructions, so Kerf reuses detune and drive opening while the controls are steady and per-retune curves (oscillator 1 pitch and cutoff modulation) run in a single-beat 2-lane NEON `audioExp2_2` whose constants fit in one 32-byte L1D line, plus a reflected Taylor `tan`. Sixteen frames is short enough that a host splitting the block anywhere from 1 to 64 frames hears the same signal. A fresh set of coefficients always takes a real tuning tick. When the pitch, filter and modulation inputs are stationary, a voice can then reuse those targets across callbacks. LFO 1 keeps running while its depth is zero. Filter FM uses the oscillator signal at audio rate. Changing the voicing, pitch bend or filter invalidates the relevant cached values.
 - **Linked or independent filter movement.** By default the filter follows the amplitude envelope, scaled by Filter env, plus key tracking, an LFO, note pressure and optional velocity modulation. The optional filter decay runs on the same 16-frame clock as pitch. The amplitude envelope is one multiply-add per sample toward its target, and it snaps to silence under −120 dB, which is what lets the plug-in sleep.
 - **Control updates follow the voice clock.** Held notes reuse prepared control values. Patch edits, note changes, expression and LFO timing invalidate them. Pitch and filter ramps advance with the sample clock, and Kerf converts cutoff to Hz on voice ticks. Changes to oscillator mix, drive and pulse width still reach the filter input every sample. A centered voice needs one output level and ceiling calculation for both channels. NEON checks 16 samples together at a steady level and four at a time during a ramp.
 - **The plug-in does not touch the floating-point control register.** NEON flushes subnormals on its own. DriftOS already sets flush-to-zero and default NaN on the audio thread. The scalar and NEON kernels were compared with those bits set.
@@ -31,7 +33,7 @@ Pitch bend and channel pressure follow the note’s MIDI channel. Each held note
 
 ## The instrument
 
-Two oscillators (saw, square, triangle), a tunable square sub that starts one octave down, and noise. The saw, square and triangle are scaled so they arrive at the filter at about the same loudness; a raw square is nearly twice as loud as a saw and used to jump the level every time the wave changed. A square is band-limited on the rising edge and at the pulse width, and the pulse is centered, so a narrow or wide width does not lean the level into the clipper. The triangle's corners are rounded only on the samples that land on a corner. The mix goes through a soft clip that stays linear on a quiet note and rounds a loud one, then a state-variable filter: low pass, band pass, high pass or notch. Drive also opens the filter by up to about eleven semitones, so the harmonics it adds are not all stranded above the cutoff.
+Two oscillators feed one note with a tunable sub and noise. Each main oscillator can spread across the stereo field. The sub starts one octave down on a square wave. Each main oscillator can morph from a saw, square or triangle to a second shape, including sine. The saw, square and triangle are scaled so they arrive at the filter at about the same loudness; a raw square is nearly twice as loud as a saw and used to jump the level every time the wave changed. A square is band-limited on the rising edge and at the pulse width, and the pulse is centered, so a narrow or wide width does not lean the level into the clipper. The triangle's corners are rounded only on the samples that land on a corner. The mix goes through a soft clip that stays linear on a quiet note and rounds a loud one, then the selected filters. The default state-variable filter offers low pass, band pass, high pass and notch. Drive also opens the filter by up to about eleven semitones, so the harmonics it adds are not all stranded above the cutoff.
 
 **Drive curve** has two settings. Classic is the original response and the default for existing projects. Smooth uses a gentler cubic with a 0.18 coefficient and clamps the input at ±1.36, before the curve turns back. Its output gain is the Level gain divided by one plus normalized Drive. This reduces level jumps but loudness still depends on the patch. The curve and gain move over 10 ms. Switching curves keeps the same filter opening.
 
@@ -43,13 +45,13 @@ The envelope is a one-pole curve. Attack, decay and release each arrive in about
 
 Filter coefficients ease across the 16-sample tuning period, so a sweep is not a staircase. The first sample of a note jumps straight to its cutoff.
 
-One LFO, free or locked to the beat, the eighth or the sixteenth, moves pitch and the filter. Glide is from the pitch the voice is already at. Oscillator 2 starts 37% of a cycle ahead by default. The output is centered. After Level, the sum is linear up to half scale and then eases toward a ceiling.
+LFO 1, free or locked to the beat, the eighth or the sixteenth, moves pitch and the filter. Glide is from the pitch the voice is already at. Oscillator 2 starts 37% of a cycle ahead by default. The factory patches start centred. After Level, the sum is linear up to half scale and then eases toward a ceiling.
 
 Channel pitch bend and channel pressure arrive as CLAP note expressions. Tuning is in semitones. Pressure opens the filter by up to two octaves. Neither is required.
 
 Level is the headroom. At the default of −12 dB, the checker's one-second figure peaks at 0.143, about −17 dBFS, under the half-scale knee. A sustained saw, square and triangle at the same mix sit within about 1 dB of each other. Velocity scales the amplitude linearly.
 
-### Articulation
+### Trigger
 
 **Pitch start** shifts both oscillators and the sub at the beginning of a note. Set it above zero for a downward sweep or below zero for a scoop. The range is ±36 semitones. **Pitch decay** sets how long it takes the initial offset to shrink to 1% of its starting value, from 1 ms to 5 s. The offset advances on the existing 16-frame tuning clock. It has its own decay, independent of the filter envelope, glide and pitch bend. A zero starting offset disables the sweep.
 
@@ -65,7 +67,7 @@ Level is the headroom. At the default of −12 dB, the checker's one-second figu
 
 A new attack restarts the oscillators, amplitude, pitch and filter envelopes, filter state and LFO. Legato carries them forward.
 
-### Contour
+### Filter Env
 
 **Filter decay** starts at Linked. Turn it up to let the filter move independently of amplitude. The time from 1 ms to 5 s describes the fall to 1% of the initial modulation. A positive **Filter env** gives a bright attack over a sustained note. A negative amount starts dark and opens toward the cutoff setting. A zero amount leaves the cutoff alone.
 
@@ -73,7 +75,7 @@ A new attack restarts the oscillators, amplitude, pitch and filter envelopes, fi
 
 **Note blend** smooths a change of key while the voice is sounding, including a return to a held key or a new attack during release. Choose Off, 8, 16 or 32 samples. At 44.1 kHz the longest setting lasts 0.73 ms. It interpolates from the last output sample to the incoming note and adds no delay or second voice. It leaves the first attack from silence alone. A change of length applies to the next transition.
 
-### Harmony
+### Tuning
 
 Kerf can play a three-note chord from one key. Set **Osc 2 interval** and **Sub interval** in semitones relative to oscillator 1. Both span −24 to +24. **Detune** adds its usual continuous offset to oscillator 2. Raise **Osc 2 mix** and **Sub** so both notes are audible.
 
@@ -86,50 +88,138 @@ Kerf can play a three-note chord from one key. Set **Osc 2 interval** and **Sub 
 
 **Tuning** defaults to Equal, which uses twelve equal steps per octave. Pure uses fixed ratios to the played note. With Detune at zero, a major third is 5/4, a minor third is 6/5 and a fifth is 3/2. For a 220 Hz root, the major triad is 220, 275 and 330 Hz. The root still follows the host's pitch bend and glide. High notes remain subject to the oscillator frequency ceiling.
 
-The two intervals and tuning latch on the next fresh attack. For a chord change on every sequencer step use Retrigger. Legato carries the voicing through connected notes. All three oscillators share one amplitude envelope, drive and filter. Kerf still plays one voice with last-note priority.
+The two intervals and tuning latch on the next fresh attack. For a chord change on every sequencer step use Retrigger. Legato carries the voicing through connected notes. All three oscillators share one amplitude envelope, drive and filter routing. Kerf still plays one voice with last-note priority.
+
+### Shaping the oscillators
+
+![Six controls on the Osc 1 page with a square base and a synced blend of triangle and saw](docs/kerf-oscillator.png)
+
+Choose **Edit → Sound → Osc 1** or **Osc 2**. Read each pair from top to bottom, then move one column to the right.
+
+1. **Base** selects saw, square or triangle.
+2. **Target** sets the other end of the morph. Tap for sine, triangle, saw or square. Drag to blend neighbouring shapes. The percentage shows your position across the whole range.
+3. **Morph** sets how much of the target you hear. For a pure sine, tap Target until it reads Sine, set Morph to 100% and switch Warp off. At 0%, changing Target leaves the sound alone.
+4. **Mix** sets the level of this oscillator. FM uses the other oscillator even if its mix is zero.
+5. **Warp** reshapes the result. Its picture shows the combined shape before the filter.
+6. **Amount** sets the depth of the selected warp.
+
+On **Sub + Noise**, K1 chooses square, sine, triangle, saw or pulse. K2 sets the pulse width from 12.5% to 50% and only affects Pulse. K3 tunes the sub and K4 sets its level. K5 selects white, pink or band-pass noise. Raise K6 to hear it.
+
+### Warp
+
+Each oscillator can reshape its own wave before the mix, with no wavetables. **Osc 1 warp** and **Osc 2 warp** pick a mode, and **Osc 1 warp amount** and **Osc 2 warp amount** set how far it goes. Both modes start Off. With warps off, morph at zero, a square sub and white noise, Kerf uses the original signal path.
+
+| Mode | At full amount |
+| --- | --- |
+| Sync | The wave plays up to 16 times in each cycle of the oscillator and restarts with it: the hard-sync sweep. |
+| Window sync | Sync faded in and out across each cycle, so the restart has no step. |
+| Bend + / Bend − | The start of each cycle runs up to 8 times faster (Bend +) or slower (Bend −), and the end makes up the difference. |
+| Asym + / Asym − | The first half of the wave takes 5% of the cycle (Asym +) or 95% of it (Asym −). |
+| Squeeze | The whole wave plays in the first tenth of the cycle, then the oscillator rests at zero for the remainder. |
+| FM | The other oscillator moves this one's phase by up to two cycles either way. Osc 2 follows oscillator 1's current sample. Osc 1 follows oscillator 2's previous one, which can carry over from the preceding note. |
+| Quantize | The output rounds to steps of 1/128 of the peak at the lowest amount, coarsening to steps of 1/2. |
+
+Each jump a warp makes gets the same polynomial edge correction as the plain waves, at the speed the warped wave is actually moving. Quantize is the exception: its steps are the effect. Warp settings take effect at once, mid-note included, and the result does not depend on the host's block size.
+
+### Stereo unison
+
+![Unison 1 with five voices and 94 percent stereo width](docs/kerf-unison.png)
+
+**Unison 1** and **Unison 2** set up the two oscillators independently. K1 selects Off (one oscillator) or two through eight voices. K2 sets the detuning of the outer voices up to a semitone in each direction. K3 blends the extra voices into the main oscillator. K4 spreads the stack left and right. K5 offsets the starting phases, and K6 pans the whole stack. Pan works even with a single oscillator. Width at zero keeps a stack together.
+
+The sub and noise each run once. The two main oscillators drive cross-modulation even when their stacks have different sizes. The side voices follow the opposite main oscillator for FM. With a mono output bus Kerf averages the left and right channels.
+
+### Filters
+
+**Filter A** starts in Classic. Use the Filter setting on Mix to select its low-pass, band-pass, high-pass or notch response. Other models include the two- and four-stage ladders (Ladder 12 and Ladder 24), an asymmetric Diode filter, Comb + and Comb −, Formant and a four-stage Phaser. A drive pushes the filter input. A FM uses Osc 1 to move cutoff at audio rate. A mix blends the original input with the filtered signal.
+
+**Filter B** starts Off. Select one of the four classic responses or seven additional models. K2 sets drive. K3 and K4 control cutoff and resonance. K5 chooses the routing. In **Serial**, B processes the output from A. In **Parallel**, both filters hear the same signal. In both cases K6 fades from the A output to the B output. Turn B mix down to zero to bypass B.
+
+### Mod matrix
+
+![Two colour-coded routes from Env 2 to Cutoff and LFO 2 to Unison 1 width](docs/kerf-matrix.png)
+
+Each page holds two routes. Read the upper mint row across for the first route. K1 selects its source, K3 the target and K5 the signed depth. K2, K4 and K6 control the second route on the lower amber row.
+
+- **Choose a target by touch.** Tap **Pick** on K3 or K4. Tap a highlighted control on Sound, or navigate to another page and tap a highlighted control there. You can also drag from the page tab onto the control. Kerf returns to your route with the target selected. Cancel leaves the assignment intact.
+- **Choose by encoder.** Scroll K3 or K4 through all 43 targets, including pitch and master pan. You can also drag the target card. Tap its value to step to the next choice.
+- **Set depth.** A negative depth reverses the movement. Zero removes the route from processing and keeps its assignment. Amounts sent to a shared target add together. K6 on **Macros** scales all eight depths at once.
+
+Choose among 17 sources. Velocity, key, pressure, Wheel and a random value per attack join the amp and filter envelopes, two more envelopes, four LFOs and four macros. Wheel is a mappable parameter on **Macros**. Kerf accepts CLAP note expressions for pitch bend and pressure and does not directly consume MIDI CC1.
+
+**Env 2** and **Env 3** add Delay and Hold to attack, decay, sustain and release. **LFO 2–4** gives each LFO a wave and rate. Choose sine, triangle, saw, square, ramp or sample and hold. Only assigned extra envelopes and LFOs advance. Modulation is evaluated every 16 voice samples. LFO rate modulation uses the previous tick to allow a rate to modulate itself.
 
 ### Encoders
 
-| Page | 1 | 2 | 3 | 4 | 5 | 6 |
+**Three columns, two knobs each.** The left knob under a column controls its upper pane. The right knob controls its lower pane. The graphic and K number sit on the same side as their knob. Mint marks K1, K3 and K5 on top. Amber marks K2, K4 and K6 below. On Sound, K1 and K2 control Osc 1 and Cutoff. On Tuning they control the Osc 2 and Sub intervals.
+
+![The three vertical pairs on Tuning](docs/kerf-tuning.png)
+
+The four sections are **Sound**, **Unison + Filter**, **Envelopes** and **Mod Matrix**. Each contains six pages. The big knob visits them in the order below. Existing host page numbers are preserved.
+
+| Page | K1 upper | K2 lower | K3 upper | K4 lower | K5 upper | K6 lower |
 | --- | --- | --- | --- | --- | --- | --- |
-| Sound | Osc 1 | Osc 2 | Detune | Cutoff | Resonance | Level |
-| Mix | Osc 1 mix | Osc 2 mix | Sub | Noise | Drive | Filter |
-| Envelope | Attack | Decay | Sustain | Release | Filter env | Key track |
-| Motion | Glide | LFO rate | LFO pitch | LFO filter | Pulse width | LFO sync |
-| Drive | Drive curve | Drive | Cutoff | Resonance | Sub | Level |
+| Sound | Osc 1 | Cutoff | Osc 2 | Resonance | Detune | Level |
+| Osc 1 | Base | Target | Morph | Mix | Warp | Amount |
+| Osc 2 | Base | Target | Morph | Mix | Warp | Amount |
+| Sub + Noise | Sub shape | Sub width | Sub tune | Sub mix | Colour | Noise mix |
+| Mix | Osc 1 mix | Osc 2 mix | Sub mix | Noise mix | Drive | Filter |
+| Tuning | Osc 2 tune | Sub tune | Osc 2 mix | Sub mix | Detune | Tuning |
+| Unison 1 | Voices | Detune | Blend | Width | Phase | Pan |
+| Unison 2 | Voices | Detune | Blend | Width | Phase | Pan |
+| Filter A | A type | A drive | Cutoff | Resonance | A FM | A mix |
+| Filter B | B type | B drive | B cutoff | B resonance | Routing | B mix |
+| Drive | Curve | Drive | Cutoff | Resonance | Sub mix | Level |
 | Dynamics | Input trim | Velocity to cutoff | Cutoff | Filter env | Drive | Level |
-| Articulation | Pitch start | Pitch decay | Osc 2 phase | Trigger | Glide | Attack |
-| Contour | Filter decay | Filter env | Cutoff | Resonance | LFO phase | Note blend |
-| Harmony | Osc 2 interval | Detune | Osc 2 mix | Sub interval | Sub | Tuning |
+| Trigger | Pitch start | Pitch decay | Osc 2 phase | Trigger | Glide | Attack |
+| Amp Env | Attack | Decay | Sustain | Release | Filter env | Key track |
+| Filter Env | Filter decay | Filter env | Cutoff | Resonance | LFO phase | Note blend |
+| LFO 1 | LFO rate | LFO sync | LFO pitch | LFO filter | Glide | Width |
+| Env 2 | Delay | Attack | Hold | Decay | Sustain | Release |
+| Env 3 | Delay | Attack | Hold | Decay | Sustain | Release |
+| LFO 2–4 | LFO 2 wave | Rate 2 | LFO 3 wave | Rate 3 | LFO 4 wave | Rate 4 |
+| Macros | Macro 1 | Macro 2 | Macro 3 | Macro 4 | Wheel | Mod depth |
+| Mod 1+2 | Source 1 | Source 2 | Target 1 | Target 2 | Depth 1 | Depth 2 |
+| Mod 3+4 | Source 3 | Source 4 | Target 3 | Target 4 | Depth 3 | Depth 4 |
+| Mod 5+6 | Source 5 | Source 6 | Target 5 | Target 6 | Depth 5 | Depth 6 |
+| Mod 7+8 | Source 7 | Source 8 | Target 7 | Target 8 | Depth 7 | Depth 8 |
 
 ### Playing from the panel
 
-**Play** keeps the two oscillators, filter and amp envelope within reach on the 780 × 285 screen. The orange mark shows which oscillator the big knob controls. The voice light follows the note through its release.
+**Play** keeps the two oscillators, filter and amp envelope within reach on the 780 × 285 screen. A bright bar above OSC 1 or OSC 2 shows which oscillator the big knob controls. The voice diamond stays lit through the release.
 
 | Control | Gesture |
 | --- | --- |
-| OSC 1 / OSC 2 | Tap to cycle through saw, square and triangle. Drag the tile to set its mix. Push the big knob to switch oscillators without changing the sound. Turn it to step through waveforms. |
-| Filter | Tap LP, BP, HP or NT for low-pass, band-pass, high-pass or notch. Drag across the graph for cutoff and up for resonance. Drag CUT or RES below the graph to change just that axis. |
+| OSC 1 / OSC 2 | Tap to cycle the base wave. At 100% Morph, tap to cycle the target instead. Drag the tile to set its mix. Push the big knob to switch oscillators without changing the sound. Turn it to step through waveforms. |
+| Filter | Tap LP, BP, HP or NT for low-pass, band-pass, high-pass or notch. When the expanded filter header appears, tap the model to open Filter A or the routing label to open Filter B. Drag across the graph for cutoff and up for resonance. Drag CUT or RES below the graph to change just that axis. |
 | Amp envelope | Drag a point or its A, D, S or R field. The stage stays under your control until you lift your finger. |
 | F ENV / LFO | Drag to set filter envelope depth or LFO pitch depth. |
 | Level | Drag to change output gain. The strip shows the gain setting. |
 
-The graphs illustrate the settings. The filter cursor shows base cutoff and resonance before modulation. Smaller host canvases prioritize the filter pad and oscillator tiles.
+Read the front edge of each graph. The fine lines behind it repeat the same shape for depth. The amber diamond on the filter pad shows base cutoff and resonance before modulation. The envelope diamonds are drag handles. The graphs illustrate settings, so the display stays still when no controls change. Smaller host canvases prioritize the filter pad and oscillator tiles.
 
 ### Editing by touch
 
 ![Kerf Edit view with the six Sound controls](docs/kerf-editor.png)
 
-Tap **Edit** to reach all 37 parameters. Each bank uses the six controls in the encoder table above. Kerf asks the host to select that bank for K1–K6 when you tap it or return to the track. If you changed the encoder page separately, tap the bank again to bring it back. Older DriftOS builds may require switching to **Play** and back to **Edit**. Turn the big knob to browse one bank per detent. Press it or tap **Play** to return to the performance view and the Sound bank.
+Tap **Edit** to reach all 118 parameters. Choose a section on the top row and a page on the row below it. Each of the 24 pages lines up six controls with K1–K6. Kerf asks the host to select that bank for K1–K6 when you tap it or return to the track. If you changed the encoder page separately, tap the bank again to bring it back. Older DriftOS builds may require switching to **Play** and back to **Edit**. Turn the big knob to browse one bank per detent. Press it or tap **Play** to return to the performance view and the Sound bank.
 
 - Drag right or up to increase a value. The first four pixels of motion determine the direction. The control stays selected if your finger crosses another field.
 - For **fine adjustment**, start a continuous drag, then move 36 pixels away from that line. While FINE is visible, the same travel makes one eighth of the change. Return to the original line for normal speed.
 - Tap an enumerated setting to cycle through its choices, or drag to step through them. Interval controls move in semitones.
 - Picking a bank leaves the sound untouched. Edits to the sound mark the plug-in state for the host to save.
 
-The UI thread paints only changed regions. The [Kerf logo](docs/kerf-logo.svg) and [optical disc artwork](docs/kerf-artwork.png) are built into the module. Below 780 pixels, the full panel uses a smaller disc and keeps the lettering at its original size. Neither layout needs runtime scaling or animation.
+The UI thread paints only changed regions between full page transitions. The [Kerf mark](docs/kerf-logo.svg), [folded ribbon](docs/kerf-artwork.png) and dial caps are drawn at four times their display size by [the artwork tool](tools/bake-panel-art.cpp) and stored in the module as RGB565. Narrow layouts crop the ribbon and keep the lettering at its original size. Graphs and knob positions are drawn directly into the host canvas.
 
 ### Presets
+
+Kerf has **50 factory sounds**. In the DriftOS preset list, look for **Prism** for 12 new instruments or **Plus** for stereo variations on each of the 19 originals. Load the unprefixed name to get the original sound and processing cost. The original keys, values and order are unchanged.
+
+**Start with Prism 01 Tideglass.** Hold a note and open **Edit → Mod Matrix → Macros**. Turn K1 for cutoff and K2 for stereo width. Add the octave with K3 and bring up the phaser with K4. K5 is Wheel. Turn K6 down to hear the patch without the eight matrix routes. K1 and K2 have the same jobs across Prism.
+
+The [factory guide](docs/presets.md) lists the stacks, filters, routing and playing tips for all 31 additions. Factory patches live inside Kerf. Each load sets all 118 controls, so switching back to an original clears the stereo and modulation settings.
+
+#### Original sounds
 
 The four original presets keep their keys and settings. Saw Pad (`saw-pad`) follows the beat. Square Bass (`square-bass`), Keys (`keys`) and Fifth (`fifth`) also use Classic.
 
@@ -149,11 +239,30 @@ The four original presets keep their keys and settings. Saw Pad (`saw-pad`) foll
 - **Umber Saw** (`umber-saw`) layers two saws over a square sub. Hold MIDI note 36 to hear the resonant sweep settle into the low mids.
 - **Flare Saw Alt** (`flare-saw`) is a separate, brighter alternative to Rubber Bass. It opens the filter wider on each attack. Noise adds a bright edge above the two saws and sub.
 
-State version 1 keeps the CLAP id, filename, existing preset keys, first 34 parameter ids and first eight encoder pages. Osc 2 interval, Sub interval and Tuning use ids 35–37. When absent they load as 0, −12 and Equal. The Detune setting of each saved patch stays intact.
+State version 1 keeps the CLAP id, filename, preset keys and all original parameter IDs. Missing fields load their defaults. IDs 35–37 set Osc 2 interval, Sub interval and Tuning (0, −12 and Equal). IDs 38–41 set the two warp modes and amounts (Off and 0%). IDs 42–45 set each oscillator’s target and morph (Sine and 0%). IDs 46–48 set Sub shape, Sub width and Noise colour (Square, 12.5% and White). The width setting only affects Pulse. IDs 49–60 add unison and pan, 61–70 the filters, 71–88 the envelopes and LFOs, 89–94 the macro controls and 95–118 the eight routes. Older states restore with the new processing bypassed.
 
 ## Cost
 
-The counts cover complete CLAP process calls with events, using GCC 11.4 and `qemu-arm -cpu cortex-a9` at 44.1 kHz. Each block contains 64 frames except for a short final block where needed. Hardware timing and listening still need a physical SP-16 check.
+The counts cover complete CLAP process calls with events, using GCC 11.4 and `qemu-arm -cpu cortex-a9` at 44.1 kHz. Most calls use 64 frames. The split tests also exercise shorter blocks. Hardware timing and listening still need a physical SP-16 check.
+
+**0.7.0 development build.** Original patches take the original mono path. A second path handles oscillator warps, morphs and additional sub and noise shapes. The stereo path runs only for active stacks, oscillator pan, filter extensions or completed routes with nonzero depth. It reuses stack tuning and weights, accumulates stereo samples in NEON and updates only one filter history while the input is centred and no comb is selected. A voice that has already spread keeps both histories until reset. Inactive routes never enter the modulation loop. A host load or touch edit marks only the groups of six parameters that need checking.
+
+| ARM test | Workloads | Reference instructions | Development instructions | Peak per call |
+| --- | ---: | ---: | ---: | ---: |
+| Established suite against 0.6.8 | 256 | 583,342,101 | 573,918,387 (−1.62%) | 24,288 → 23,881 |
+| All 19 factory sounds against 0.6.8 | 57 | 127,032,392 | 124,671,456 (−1.86%) | 19,547 → 19,397 |
+| Warps against the preceding development build | 181 | 372,674,762 | 368,829,514 (−1.03%) | 31,311 → 31,137 |
+| Morph, sub and noise against that build | 16 | 54,534,738 | 54,219,826 (−0.58%) | 44,031 → 43,606 |
+
+Every reference audio hash and all 19 preset fingerprints matched. All 139,988 calls in the established suite and 42,294 in the factory suite used fewer instructions than in 0.6.8. The suites overlap. Compared with the earlier development build, 38 calls in the established suite cost up to three extra instructions. Of the warp and shape calls, 3,942 and 695 respectively cost more, with maximum increases of 51 and 68 instructions.
+
+**Panel redraw cost.** Under Cortex-A9 QEMU the redesigned panel used 38.3% fewer guest instructions for full redraws and 41.4% fewer for redraws after a horizontal gesture, summed over 24 Edit pages, two Play settings and one target picker. Each gesture started on the first Edit control or on the Play filter pad. The picker ignored the gesture. Idle counts matched. Against the preceding paired editor, all 274,524 measured audio calls across five suites had identical instruction counts, and all 530 workload audio hashes matched. These suites overlap. The counts do not predict hardware timing.
+
+**Factory banks.** Against the preceding 0.7.0 panel build, adding Prism and Plus preserved the audio hashes of all 530 workloads and the instruction count of every one of the 274,524 calls across the five suites. This includes the 19 original presets. Kerf expands the new settings on the main thread when loading a sound. In a separate eight-note test with 64-frame calls, Prism averaged 54,844 to 119,754 instructions per call depending on the patch. Tideglass peaked at 125,904. Original Square Bass averaged 3,832 on the same test.
+
+**Cost of new sounds.** In a separate 64-frame test of Square Bass with automation, the original patch averaged 6,474 instructions per call. Four voices on the first oscillator averaged 35,366. Eight on both averaged 58,980. A deliberately heavy patch with both eight-voice stacks, two bends, morphs, pulse sub, pink noise, two filters and eight routes peaked at 250,254. These are guest instruction counts. Device timing and the available budget alongside other tracks still need a unit test.
+
+The ARM build groups hot functions by replaying address traces at both 4 KiB alignments in a model of the Cortex-A9’s separate 32 KiB four-way L1 caches with 32-byte lines. In the stereo build before the panel redesign, at the default test placement, instruction misses from call 48 onwards fell from 55,646 in 0.6.8 to 38,830. Data misses fell from 31,626 to 31,396. Individual calls and placements vary.
 
 **0.6.6 compared with 0.6.5.** All 848 reference renders matched bit for bit. Each of the 166,332 measured calls across 182 workloads used fewer guest instructions than in both 0.6.5 and 0.6.4. This includes all 14,259 calls that had become more expensive in 0.6.5. The total fell from 788,083,821 to 737,361,279 (6.44%). The busiest call, with overlapping notes and multiple control changes, fell from 16,361 to 15,769. The classic phrase peak fell from 8,277 to 8,021.
 
@@ -221,8 +330,14 @@ The L1 model uses separate 32 KiB four-way caches with 32-byte lines. The table 
 | 0.6.4 | `76c3d39040011ac39093bccf308365ea59c5cfdfb43cf422c69689ab061abe2c` |
 | 0.6.5 | `96fd53322df8a72f68f1d8daa69e95ccab343d855546bfdb4f2cd0ff371f8487` |
 | 0.6.6 | `49a24dc0f01b53c613e3f60143ca520b73df0dca62ac5ff00ddd525ed34f0710` |
+| 0.6.7 at `a105e33` | `17abcbab80933ffebcab388f7f1478e8867f4638ec1fb8fb252ed842b5db4132` |
+| 0.6.8 at `4f1fc6d` | `7fb2d4f40817145dc86d972055aff8aa42062c548cf11f886e65d7dea02b0f7c` |
+| Warp prototype | `41375c8fb4023ef9276219cdb4993a1f3f9d522ac99d86aa8d069dd72ddaf43a` |
+| 0.7.0 before stereo | `381806419ddac27dace00e2a989c17e1577e7efc76d2e67762d6f7e2bf9389b8` |
+| 0.7.0 stereo before the panel redesign | `a55c9b9ceff8c9dc729902329c923f914ab73d790278a807375200fab4b33144` |
+| 0.7.0 cubist panel | `fef3ce1d7ef1902bf81745053a9a98e6bfb882acba85fdc5e714ffdfd16696a5` |
 
-The separate voice benchmark returns `0661c22c`, `e38ae5f8` and `738c3908` after 1, 100 and 200 blocks. The ARM plug-in test checks all nineteen preset fingerprints. Desktop and unit tests cover block splits, output bounds, note ends, automation, live preset changes and state recall.
+The separate voice benchmark returns `0661c22c`, `2f269262` and `738c3908` after 1, 32 and 200 blocks. The ARM plug-in test checks all nineteen preset fingerprints. Desktop and unit tests cover block splits, output bounds, note ends, automation, live preset changes and state recall.
 
 ## Build
 
@@ -244,7 +359,7 @@ docker run --rm -v "$PWD":/work -w /work --user "$(id -u):$(id -g)" \
 sp16plugins-check --elf-only build-unit/Kerf.clap
 ```
 
-`sp16plugins-check 0.2.0` reports 33 passed and 0 failed on the desktop build. The same check on the unit build under `qemu-arm -cpu cortex-a9` reports 33 passed and 0 failed, including bit-identical audio across block sizes 1, 37, random and 1..64 against blocks of 64, and `--elf-only` reports 9 passed and 0 failed. The engine test reports the same: scalar and NEON, bit for bit, on this machine and on the emulated Cortex-A9.
+`sp16plugins-check 0.2.0` reports 33 passed and 0 failed on the desktop build. The combined `--unit` check under `qemu-arm -cpu cortex-a9` reports 42 passed and 0 failed, including bit-identical audio across block sizes 1, 37, random and 1..64 against blocks of 64, and `--elf-only` reports 9 passed and 0 failed. The engine test reports the same: scalar and NEON, bit for bit, on this machine and on the emulated Cortex-A9.
 
 The newest glibc symbol the unit binary needs is `GLIBC_2.4`. It exports only `clap_entry` and links only `libc`, `libm` and the dynamic linker.
 
@@ -252,7 +367,7 @@ The newest glibc symbol the unit binary needs is `GLIBC_2.4`. It exports only `c
 
 Documented by the standard or the template it is copied from: the block rules, the note wildcards, the choke of about 20 ms (Kerf uses 64 frames), the TPT state-variable coefficients (`k = 2 − 1.9·resonance`, so the filter does not oscillate on its own), the 10 ms parameter glide, and the screen extension.
 
-Chosen here, and not taken from a particular instrument: one voice, last-note priority with a held-note stack, the 16-frame control period, a 32-bit phase with PolyBLEP on a saw or square edge and PolyBLAMP on a triangle corner, a DC-centered pulse, the per-waveform gains, the one-pole envelope, the squared resonance curve, the drive curve and its cutoff opening, the output ceiling above half scale, the Taylor pitch and cutoff curves, the voice trim of 1.15, filter envelope of ±5 octaves, pressure of 2 octaves, the sub oscillator, and oscillator 2's starting phase of 0.37.
+Chosen here, and not taken from a particular instrument: one voice, last-note priority with a held-note stack, the 16-frame control period, a 32-bit phase with PolyBLEP on a saw or square edge and PolyBLAMP on a triangle corner, a DC-centered pulse, the per-waveform gains, the one-pole envelope, the squared resonance curve, the drive curve and its cutoff opening, the output ceiling above half scale, the Taylor pitch and cutoff curves, the voice trim of 1.15, filter envelope of ±5 octaves, pressure of 2 octaves, the sub oscillator, oscillator 2's starting phase of 0.37, and the warp modes with their ranges (16 times for sync, 8 times for bend, 5% to 95% for asymmetry, a tenth for squeeze, two cycles for FM, 1/128 to 1/2 for quantize).
 
 The design leaves out hard sync, unison stacks, a wavetable and changes to the audio thread’s floating-point control register.
 

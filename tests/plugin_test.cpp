@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -92,7 +93,9 @@ void checkState()
     auto* p = s.p;
     auto* pages = static_cast<const clap_plugin_remote_controls_t*>(p->get_extension(p, CLAP_EXT_REMOTE_CONTROLS));
     clap_remote_controls_page_t page{};
-    check(pages && pages->count(p) == 9 && pages->get(p, 4, &page) && page.param_ids[0] == 25, "Drive page");
+    check(pages && pages->count(p) == kSynthBanks && pages->get(p, 4, &page) && page.param_ids[0] == 25, "Drive page");
+    const clap_id sound[] = {kOsc1, kCutoff, kOsc2, kResonance, kDetune, kLevel};
+    check(pages->get(p, 0, &page) && std::equal(sound, sound + 6, page.param_ids), "Sound knob pairs");
     check(pages->get(p, 5, &page) && page.param_ids[0] == 26 && page.param_ids[1] == 27, "Dynamics page");
     check(pages->get(p, 6, &page) && page.param_ids[0] == 28 && page.param_ids[1] == 29 &&
           page.param_ids[2] == 30 && page.param_ids[3] == 31 && page.param_ids[4] == kGlide &&
@@ -100,11 +103,35 @@ void checkState()
     check(pages->get(p, 7, &page) && page.param_ids[0] == 32 && page.param_ids[1] == kFilterEnv &&
           page.param_ids[2] == kCutoff && page.param_ids[3] == kResonance && page.param_ids[4] == 33 &&
           page.param_ids[5] == 34, "Contour page");
-    check(pages->get(p, 8, &page) && page.param_ids[0] == 35 && page.param_ids[1] == kDetune &&
-          page.param_ids[2] == kMix2 && page.param_ids[3] == 36 && page.param_ids[4] == kSub &&
+    check(pages->get(p, 8, &page) && page.param_ids[0] == 35 && page.param_ids[1] == 36 &&
+          page.param_ids[2] == kMix2 && page.param_ids[3] == kSub && page.param_ids[4] == kDetune &&
           page.param_ids[5] == 37, "Harmony page");
-    check(s.params()->count(p) == 37 && s.value(kDriveCurve) == 0, "Classic default");
-    for (unsigned i = 0; i < 37; ++i)
+    check(pages->get(p, 9, &page) && page.param_ids[0] == kOsc1 && page.param_ids[1] == 42 &&
+          page.param_ids[2] == 43 && page.param_ids[3] == kMix1 && page.param_ids[4] == 38 &&
+          page.param_ids[5] == 39, "Osc 1 page");
+    check(pages->get(p, 10, &page) && page.param_ids[0] == kOsc2 && page.param_ids[1] == 44 &&
+          page.param_ids[2] == 45 && page.param_ids[3] == kMix2 && page.param_ids[4] == 40 &&
+          page.param_ids[5] == 41, "Osc 2 page");
+    check(pages->get(p, 11, &page) && page.param_ids[0] == 46 && page.param_ids[1] == 47 &&
+          page.param_ids[4] == 48, "Sub and noise page");
+    check(s.params()->count(p) == kSynthParamCount && s.value(kDriveCurve) == 0, "Classic default");
+    for (auto id : {kOsc1Warp, kOsc2Warp, kSubShape, kNoiseColour})
+        for (int v = 0; v < (id == kSubShape ? 5 : id == kNoiseColour ? 3 : kWarpModes); ++v)
+        {
+            char text[32];
+            double back = -1;
+            check(s.params()->value_to_text(p, id, v, text, sizeof text) &&
+                      s.params()->text_to_value(p, id, text, &back) && back == v,
+                  "source text round trip");
+        }
+    for (double v : {0., 1./3., .52, 2./3., 1.})
+    {
+        char text[32];
+        double back = -1;
+        check(s.params()->value_to_text(p, kOsc1Shape, v, text, sizeof text) &&
+              s.params()->text_to_value(p, kOsc1Shape, text, &back) && back == v, "target text round trip");
+    }
+    for (unsigned i = 0; i < kSynthParamCount; ++i)
     {
         clap_param_info_t info{};
         check(s.params()->get_info(p, i, &info) && info.id == i + 1, "permanent parameter id");
@@ -139,6 +166,13 @@ void checkState()
                   s.params()->text_to_value(p, id, text, &back) && std::abs(back - v) < 1.e-6,
                   "contour text round trip");
         }
+    for (auto id : {kEnv2Delay, kEnv2Hold, kEnv3Delay, kEnv3Hold})
+    {
+        double parsed = -1;
+        check(s.params()->text_to_value(p, id, "Off", &parsed) && parsed == 0 &&
+              s.params()->text_to_value(p, id, "1 ms", &parsed) && parsed > 0,
+              "shortest envelope delay and hold stay enabled");
+    }
     double shortDecay = 0;
     check(s.params()->text_to_value(p, kFilterDecay, "1 ms", &shortDecay) && shortDecay > 0,
           "shortest independent decay stays unlinked");
@@ -153,7 +187,46 @@ void checkState()
     State old, modern, expressive, articulated, contour, harmony;
     s.preset("square-bass");
     old.save(p);
-    check(old.bytes.size() == 447 && old.bytes[0] == 1 && old.bytes[1] == 37, "state layout");
+    check(old.bytes.size() == 3 + 12 * kSynthParamCount && old.bytes[0] == 1 && old.bytes[1] == kSynthParamCount, "state layout");
+    {
+        // A project saved before the warps (37 records) opens with both warps Off.
+        State warped = old;
+        auto put = [&](SynthParam id, double v) { std::memcpy(warped.bytes.data() + 3 + synthIndex(id) * 12 + 4, &v, 8); };
+        put(kOsc1Warp, 3);
+        put(kOsc2WarpAmount, .5);
+        put(kSubShape, kSubPulse);
+        put(kOsc2Morph, .625);
+        put(kNoiseColour, kPink);
+        warped.load(p);
+        check(s.value(kSubShape) == kSubPulse && s.value(kOsc2Morph) == .625 && s.value(kNoiseColour) == kPink,
+              "new source settings recall");
+        put(kUni2Count, 7);
+        put(kFilterA, 4);
+        put(kFilterB, 8);
+        put(kRoute8Source, srcEnv3);
+        put(kRoute8Dest, dstCut);
+        put(kRoute8Depth, -.72);
+        warped.load(p);
+        State expanded;
+        expanded.save(p);
+        check(warped.bytes == expanded.bytes && s.value(kRoute8Depth) == -.72, "full matrix recall");
+        warped.bytes.resize(579);
+        warped.bytes[1] = 48;
+        warped.load(p);
+        check(s.value(kUni2Count) == 1 && s.value(kFilterA) == 0 && s.value(kAWet) == 1 &&
+              s.value(kFilterB) == 0 && s.value(kRoute8Depth) == 0, "prior shape state bypasses stereo and matrix");
+        warped.bytes.resize(495);
+        warped.bytes[1] = 41;
+        warped.load(p);
+        for (clap_id i = kOsc1Shape; i <= kNoiseColour; ++i)
+            check(s.value(i) == 0, "pre-morph projects reset new sources");
+        check(s.value(kOsc1Warp) == 3 && s.value(kOsc2WarpAmount) == .5, "warps load");
+        State before = old;
+        before.bytes.resize(447);
+        before.bytes[1] = 37;
+        before.load(p);
+        check(s.value(kOsc1Warp) == 0 && s.value(kOsc2WarpAmount) == 0 && s.value(kOsc1) == 1, "warps absent load Off");
+    }
     old.bytes.resize(291); // v1, before the new parameter
     old.bytes[1] = 24;
     s.preset("smooth-lead");
@@ -225,9 +298,9 @@ struct Event
     const clap_event_header_t* make(uint32_t offset)
     {
         const auto t = at - offset;
-        if (id == 0 || id == 102)
+        if (id == 0 || id == 302)
         {
-            const uint16_t type = id == 102 ? CLAP_EVENT_NOTE_CHOKE
+            const uint16_t type = id == 302 ? CLAP_EVENT_NOTE_CHOKE
                                             : value > 0 ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF;
             note.header = {sizeof note, t, CLAP_CORE_EVENT_SPACE_ID, type, 0};
             note.key = static_cast<int16_t>(std::abs(value));
@@ -235,10 +308,10 @@ struct Event
             note.velocity = .9;
             return &note.header;
         }
-        if (id == 100 || id == 101)
+        if (id == 300 || id == 301)
         {
             expr.header = {sizeof expr, t, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_EXPRESSION, 0};
-            expr.expression_id = id == 100 ? CLAP_NOTE_EXPRESSION_TUNING : CLAP_NOTE_EXPRESSION_PRESSURE;
+            expr.expression_id = id == 300 ? CLAP_NOTE_EXPRESSION_TUNING : CLAP_NOTE_EXPRESSION_PRESSURE;
             expr.value = value;
             return &expr.header;
         }
@@ -445,6 +518,19 @@ void checkScreen()
         std::fill(pixels.begin(), pixels.end(), guard);
         screen->on_open(p, s.width, s.height);
         verify(16, 1);
+        if (s.width == 710)
+        {
+            down(393, 25);
+            verify(16, 1);
+            down(177, 111);
+            verify(16, 7);
+            down(310, 25);
+            verify(16, 1);
+            down(393, 25);
+            down(42, 111);
+            down(310, 25);
+            verify(16, 1);
+        }
         down(s.width == 710 ? 305 : s.width - 20, s.height / 2);
         verify(16, 1);
     }
@@ -552,15 +638,18 @@ void checkScreen()
     }
 
     auto* remote = static_cast<const clap_plugin_remote_controls_t*>(p->get_extension(p, CLAP_EXT_REMOTE_CONTROLS));
-    check(remote && remote->count(p) == 9, "encoder banks");
+    check(remote && remote->count(p) == kSynthBanks, "encoder banks");
     down(462, 25);
     verify(16, 1);
     bool visited[kSynthParamCount]{};
     for (uint32_t bank = 0; bank < remote->count(p); ++bank)
     {
         clap_remote_controls_page_t mapping{};
-        check(remote->get(p, bank, &mapping), "remote page");
-        down(45 + 85 * bank, 82);
+        const int order[] = {0, 9, 10, 11, 1, 8, 12, 13, 14, 15, 4, 5, 6, 2, 7, 3, 16, 17, 18, 19, 20, 21, 22, 23};
+        check(remote->get(p, order[bank], &mapping), "remote page");
+        if (bank % 6 == 0)
+            down(95 + 192 * (bank / 6), 75);
+        down(65 + 130 * (bank % 6), 111);
         check(panelHost.page == mapping.page_id, "touch suggests matching bank");
         verify(16, bank == 0 ? 0 : 7);
         for (uint32_t k = 0; k < 6; ++k)
@@ -569,13 +658,16 @@ void checkScreen()
             clap_param_info_t param{};
             check(id > 0 && id <= kSynthParamCount && ins.params()->get_info(p, id - 1, &param), "card id");
             const double old = ins.value(id);
-            const int x = 120 + 254 * (k % 3), y = 148 + 90 * (k / 3);
+            // Touch directly above the physical knob, in its own row.
+            const int x = 65 + 130 * k, y = k % 2 ? 243 : 167;
             down(x, y);
             up(x + (old == param.max_value ? -32 : 32), y);
             check(ins.value(id) != old, "card updates the mapped control");
             visited[id - 1] = true;
             ins.params()->flush(p, nullptr, &gestures.out);
-            verify(16, id == kLevel ? 2 : 1);
+            const bool warpTrace = (bank == 1 || bank == 2) && k != 4 && k != 3;
+            const bool subTrace = id == kSubWidth && ins.value(kSubShape) == kSubPulse;
+            verify(16, id == kLevel || warpTrace || subTrace ? 2 : 1);
         }
     }
     for (bool touched : visited)
@@ -583,11 +675,47 @@ void checkScreen()
     screen->on_close(p);
     panelHost.page = CLAP_INVALID_ID;
     screen->on_open(p, w, h);
-    check(panelHost.page == 8, "restore encoder bank when returning to a track");
-    check(screen->selector_turn(p, -3) && panelHost.page == 5, "multiple backward detents");
-    check(screen->selector_turn(p, 12) && panelHost.page == 8, "multiple forward detents wrap");
+    check(panelHost.page == 23, "restore encoder bank when returning to a track");
+    check(screen->selector_turn(p, -3) && panelHost.page == 20, "multiple backward detents");
+    check(screen->selector_turn(p, 24) && panelHost.page == 20, "multiple forward detents wrap");
+    const auto cutoff = ins.value(kCutoff);
+    const auto width = ins.value(kUni2Width);
+    for (int route = 0; route < 8; ++route)
+    {
+        const int x = route % 2 ? 444 : 336, y = route % 2 ? 243 : 167;
+        const auto dest = kRoute1Dest + 3 * route;
+        if (route && route % 2 == 0)
+            down(325 + (route / 2) * 130, 111);
+        down(x, y);
+        up(x, y);
+        check(panelHost.page == 0, "pick opens Sound");
+        verify(16, 1);
+        down(65, 190); // wave type is not a route target
+        check(panelHost.page == 0, "unsupported control leaves picker active");
+        if (route % 2)
+        {
+            down(288, 75);
+            down(195, 111);
+            move(456, 243);
+            up(456, 243);
+            check(ins.value(dest) == dstWidth2 && ins.value(kUni2Width) == width, "slide to width target");
+        }
+        else
+        {
+            down(195, 243);
+            check(ins.value(dest) == dstCut && ins.value(kCutoff) == cutoff, "tap cutoff without editing it");
+        }
+        check(panelHost.page == 20u + route / 2, "return to matching route");
+        verify(16, 1);
+        ins.params()->flush(p, nullptr, &gestures.out);
+    }
+    down(336, 167);
+    up(336, 167);
+    down(299, 27);
+    check(panelHost.page == 23 && ins.value(kRoute7Dest) == dstCut, "cancel preserves route");
+    check(screen->selector_turn(p, -3) && panelHost.page == 20, "back to matrix start");
     check(screen->selector_turn(p, INT32_MIN) && panelHost.page == 6, "large backward turn");
-    check(screen->selector_turn(p, 2) && panelHost.page == 8, "return to tune");
+    check(screen->selector_turn(p, -7) && panelHost.page == 8, "return to tune");
     verify(16, 1);
     const int redraws = panelHost.redraws;
     Event interval{0, kOsc2Interval, -11};
@@ -597,7 +725,7 @@ void checkScreen()
     verify(16, 1);
     down(120, 143);
     move(110, 143);
-    check(screen->selector_turn(p, 1) && panelHost.page == 0, "bank wrap ends captured drag");
+    check(screen->selector_turn(p, 19) && panelHost.page == 0, "bank wrap ends captured drag");
     check(!screen->touch(p, SIXTEEN_TOUCH_UP, 110, 143), "no edit after bank switch");
     verify(1, 1);
     down(120, 143);
@@ -622,6 +750,22 @@ void checkScreen()
     for (int n : gestures.open)
         check(n == 0, "panel gestures balance");
 
+    // At full morph, Play edits the audible target instead of the hidden base.
+    screen->on_open(p, w, h);
+    Event fm{0, kOsc1Warp, kWarpFm}, morph{0, kOsc2Morph, 1}, target{0, kOsc2Shape, 0};
+    events.queue = {fm.make(0), morph.make(0), target.make(0)};
+    ins.params()->flush(p, &events.input, &gestures.out);
+    verify(16, 1);
+    const auto base = ins.value(kOsc2);
+    down(40, 230);
+    up(40, 230);
+    check(ins.value(kOsc2Shape) == 1. / 3. && ins.value(kOsc2) == base, "Play cycles the full-morph target");
+    verify(16, 2);
+    check(screen->selector_turn(p, 2) && ins.value(kOsc2Shape) == 1 && ins.value(kOsc2) == base,
+          "selector skips two target anchors");
+    verify(16, 2);
+    screen->on_close(p);
+
     // A silent callback must stay awake to finish a rejected edit, even
     // after the audio thread has picked up the new parameter value.
     Instance retry;
@@ -641,6 +785,16 @@ void checkScreen()
     check(quiet->process(quiet, &block) == CLAP_PROCESS_SLEEP && pending.values == 1 &&
               pending.last[synthIndex(kOsc1)] == retry.value(kOsc1) && pending.ended[synthIndex(kOsc1)] == 1,
           "deliver value and end before sleep");
+    // After BEGIN is delivered a host edit can supersede the touch before
+    // VALUE fits. The retry still owes the matching END.
+    check(panel->selector_turn(quiet, 1), "second waveform edit");
+    pending.room = 1;
+    Event newer{0, kOsc1, 0};
+    events.queue = {newer.make(0)};
+    retry.params()->flush(quiet, &events.input, &pending.out);
+    pending.room = 8;
+    retry.params()->flush(quiet, nullptr, &pending.out);
+    check(retry.value(kOsc1) == 0 && pending.values == 1 && pending.ended[0] == 2, "superseded flush value");
     panel->on_close(quiet);
     quiet->stop_processing(quiet);
     quiet->deactivate(quiet);
@@ -648,7 +802,7 @@ void checkScreen()
 
 struct Render
 {
-    std::vector<float> audio;
+    std::vector<float> audio, right;
     std::vector<uint32_t> ends;
     std::vector<int32_t> endedIds;
     uint32_t at = 0;
@@ -666,7 +820,7 @@ struct Render
 };
 
 Render play(const char* key, uint32_t block, bool repeated = false, bool livePreset = false, double rate = 44100,
-            std::vector<Event> edits = {}, bool mono = false)
+            std::vector<Event> edits = {}, bool mono = false, bool wide = false)
 {
     Instance instance;
     const auto* p = instance.p;
@@ -674,7 +828,7 @@ Render play(const char* key, uint32_t block, bool repeated = false, bool livePre
     check(p->activate(p, rate, 1, 64) && p->start_processing(p), "activate");
     std::vector<Event> changes{
         {0, 0, 48}, {1024, kResonance, .85}, {1811, kCutoff, .81}, {2103, kDetune, 4.1},
-        {2597, 100, 2.}, {2673, 101, .37}, {2767, kLevel, -6.5}, {3331, kDriveCurve, 1},
+        {2597, 300, 2.}, {2673, 301, .37}, {2767, kLevel, -6.5}, {3331, kDriveCurve, 1},
         {3397, kDrive, .72}, {3577, kPulse, .18}, {3761, kMix2, .52}, {3888, 0, 61},
         {4371, 0, -61}, {4893, kDriveCurve, 0}, {4912, kDriveCurve, 1}, {5048, kDriveCurve, 0},
         {5624, kLfoSync, 1}, {5624, kLfoFilter, .45}, {6271, kMode, 1}, {6913, 0, -48},
@@ -738,11 +892,16 @@ Render play(const char* key, uint32_t block, bool repeated = false, bool livePre
         check(left[-1] == 123.f && right[-1] == 123.f && left[n] == 123.f && right[n] == 123.f, "buffer bounds");
         if (mono)
             check(std::all_of(right, right + n, [](float x) { return x == -7.f; }), "mono write bounds");
-        else
+        else if (!wide)
             check(std::memcmp(left, right, n * sizeof(float)) == 0, "centered stereo");
         for (uint32_t i = 0; i < req.frames_count; ++i)
         {
             check(std::isfinite(left[i]), "finite output");
+            if (!mono)
+            {
+                check(std::isfinite(right[i]) && std::abs(right[i]) <= 1.167f, "right channel bounded");
+                r.right.push_back(right[i]);
+            }
             r.audio.push_back(left[i]);
         }
         r.at += req.frames_count;
@@ -751,6 +910,103 @@ Render play(const char* key, uint32_t block, bool repeated = false, bool livePre
     p->deactivate(p);
     return r;
 }
+
+// Discover through the same entry point as a host, then switch between
+// banks on a single instance. A fresh instance must get the same patch.
+void checkFactory(const clap_plugin_entry_t* entry)
+{
+    const auto* discovery = static_cast<const clap_preset_discovery_factory_t*>(
+        entry->get_factory(CLAP_PRESET_DISCOVERY_FACTORY_ID));
+    check(discovery && discovery->count(discovery) == 1, "preset discovery");
+    using Indexer = clap_preset_discovery_indexer_t;
+    using Receiver = clap_preset_discovery_metadata_receiver_t;
+    struct Record { std::string name, key, pack, description; };
+    std::vector<std::string> packs;
+    std::vector<Record> records;
+    Indexer indexer{};
+    indexer.clap_version = CLAP_VERSION;
+    indexer.indexer_data = &packs;
+    indexer.declare_location = [](const Indexer*, const clap_preset_discovery_location_t* l) {
+        return l->kind == CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN && !l->location;
+    };
+    indexer.declare_soundpack = [](const Indexer* i, const clap_preset_discovery_soundpack_t* pack) {
+        static_cast<decltype(packs)*>(i->indexer_data)->emplace_back(pack->id);
+        return true;
+    };
+    const auto* d = discovery->get_descriptor(discovery, 0);
+    const auto* provider = discovery->create(discovery, &indexer, d->id);
+    check(provider && provider->init(provider) && packs.size() == 2 && packs[0] != packs[1], "sound packs");
+    Receiver receiver{};
+    receiver.receiver_data = &records;
+    receiver.begin_preset = [](const Receiver* r, const char* name, const char* key) {
+        check(name && *name && key && *key, "named factory preset");
+        static_cast<decltype(records)*>(r->receiver_data)->push_back({name, key, {}, {}});
+        return true;
+    };
+    receiver.add_plugin_id = [](const Receiver*, const clap_universal_plugin_id_t* id) {
+        check(!std::strcmp(id->id, "com.hdslave.kerf"), "factory plugin id");
+    };
+    receiver.set_flags = [](const Receiver*, uint32_t flags) {
+        check(flags & CLAP_PRESET_DISCOVERY_IS_FACTORY_CONTENT, "factory flags");
+    };
+    receiver.set_soundpack_id = [](const Receiver* r, const char* id) {
+        static_cast<decltype(records)*>(r->receiver_data)->back().pack = id;
+    };
+    receiver.set_description = [](const Receiver* r, const char* text) {
+        static_cast<decltype(records)*>(r->receiver_data)->back().description = text;
+    };
+    check(provider->get_metadata(provider, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, &receiver) &&
+          records.size() == 50, "full factory catalog");
+    provider->destroy(provider);
+
+    Instance live;
+    live.preset("prism-night");
+    std::vector<std::vector<uint8_t>> states;
+    for (std::size_t i = 0; i < records.size(); ++i)
+    {
+        const auto& record = records[i];
+        for (std::size_t j = 0; j < i; ++j)
+            check(record.key != records[j].key && record.name != records[j].name, "unique preset identity");
+        const auto* key = record.key.c_str();
+        live.preset(key);
+        Instance fresh;
+        fresh.preset(key);
+        State state, reference;
+        state.save(live.p);
+        reference.save(fresh.p);
+        check(state.bytes == reference.bytes, "preset leaked prior parameters");
+        check(std::find(states.begin(), states.end(), state.bytes) == states.end(), "duplicate factory sounds");
+        states.push_back(state.bytes);
+        if (i < 19)
+        {
+            check(record.pack.empty() && live.value(kUni1Count) == 1 && live.value(kFilterB) == 0 &&
+                  live.value(kRoute1Source) == srcOff && live.value(kRoute8Depth) == 0, "original preset reset");
+            continue;
+        }
+        const bool prism = i < 31;
+        check(record.pack == packs[prism ? 0 : 1] && !record.description.empty(), "factory bank metadata");
+        if (prism)
+            check(live.value(kRoute1Source) == srcMacro1 && live.value(kRoute1Dest) == dstCut &&
+                  live.value(kRoute2Source) == srcMacro2 && live.value(kRoute2Dest) == dstWidth1, "Prism macros");
+        else
+            check(record.key == "plus-" + records[i - 31].key, "Plus companion");
+        check((live.value(kUni1Count) > 1 || live.value(kUni2Count) > 1) &&
+              (live.value(kFilterA) || live.value(kFilterB)) && live.value(kRoute2Depth), "stereo patch features");
+        live.preset("square-bass");
+        state.load(live.p);
+        reference.save(live.p);
+        check(state.bytes == reference.bytes, "stereo state recall");
+        const auto a = play(key, 64, false, false, 44100, {}, false, true);
+        const auto b = play(key, 37, false, false, 44100, {}, false, true);
+        check(a.audio != a.right && a.audio == b.audio && a.right == b.right && a.ends == b.ends, key);
+    }
+    auto* load = static_cast<const clap_plugin_preset_load_t*>(live.p->get_extension(live.p, CLAP_EXT_PRESET_LOAD));
+    check(!load->from_location(live.p, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "prism-missing"), "bad key");
+    State held;
+    held.save(live.p);
+    check(held.bytes == states.back(), "failed recall left patch intact");
+}
+
 // The fast parameter lookup must ignore unknown ids, including the wrapped
 // bounds of the unsigned id space. Level edits between tuning ticks must
 // leave the oscillator clock and note-end events independent of block size.
@@ -828,10 +1084,10 @@ void checkArticulation()
     // The key released at 6913 is still in its tail at the attack on 8121.
     check(ref.ends.size() == 3 && ref.ends[0] == 4371 && ref.ends[1] == 8121 && ref.ends[2] >= 8799 &&
           ref.endedIds == std::vector<int32_t>{61, 48, 52}, "interrupted release reports the previous id once");
-    const auto unrelated = play("phase-pluck", 37, false, false, 44100, {{7138, 102, 61}});
+    const auto unrelated = play("phase-pluck", 37, false, false, 44100, {{7138, 302, 61}});
     check(compare(unrelated, ref, 0, ref.audio.size()) && unrelated.ends == ref.ends,
           "choking a former key leaves the current tail alone");
-    const auto choke = play("phase-pluck", 37, false, false, 44100, {{8115, 102, 48}});
+    const auto choke = play("phase-pluck", 37, false, false, 44100, {{8115, 302, 48}});
     check(choke.ends == ref.ends && choke.endedIds == ref.endedIds && ! compare(choke, ref, 8115, 8121),
           "attack interrupts a matching choke exactly once");
     for (const auto& e : {Event{93, kPitchStart, -12}, Event{129, kPitchDecay, .7}, Event{167, kOsc2Phase, .5}})
@@ -900,7 +1156,7 @@ void checkExpression()
         return play("square-bass", 64, false, false, 44100, edits).audio;
     };
     const auto dry = run({});
-    for (clap_id type : {100u, 101u})
+    for (clap_id type : {300u, 301u})
     {
         Event e{128, type, .55};
         const auto active = run({e});
@@ -943,6 +1199,270 @@ void checkSustain()
     }
 }
 
+// Every warp changes the sound, stays finite and under the output ceiling, and gives the same samples for any host
+// block size, including a mode and an amount changed partway through a note. An amount alone, with the warp Off,
+// changes nothing.
+void checkShapes()
+{
+    const auto dry = play("square-bass", 64).audio;
+    const auto inactive = play("square-bass", 7, false, false, 44100,
+                               {{0, kOsc1Shape, .54}, {0, kOsc2Shape, 1}, {0, kSubWidth, 1}});
+    check(dry == inactive.audio, "inactive targets and sub width are transparent");
+    std::vector<Event> sync{{0, kOsc1, 1}, {0, kMix1, 1}, {0, kMix2, 0}, {0, kCutoff, .9},
+                            {0, kPulse, .5}, {0, kOsc1Warp, kWarpSync}, {0, kOsc1WarpAmount, .558},
+                            {0, kGlide, 0}, {0, kTrigger, 2}, {0, 0, 103}, {512, kPulse, 1}};
+    const auto pulse = play("square-bass", 64, false, false, 44100, sync);
+    sync.push_back({706, kOsc1Shape, .5});
+    check(pulse.audio == play("square-bass", 64, false, false, 44100, sync).audio,
+          "inactive target does not retune sync during a pulse ramp");
+    sync.pop_back();
+    sync.push_back({0, kOsc1Morph, 1});
+    sync.push_back({0, kOsc1Shape, 1});
+    const auto full = play("square-bass", 64, false, false, 44100, sync);
+    sync.push_back({706, kOsc1, 2});
+    check(full.audio == play("square-bass", 64, false, false, 44100, sync).audio,
+          "inactive base does not retune sync during a pulse ramp");
+    // The modulator is inaudible except through FM. A same-wave morph must not
+    // scale it or move the DC offset across the nonlinear warp.
+    for (int mode : {int(kWarpOff), int(kWarpQuantize), int(kWarpSync), int(kWarpFm)})
+    {
+        std::vector<Event> path{{0, kMix1, 0}, {0, kOsc1Shape, 1}, {0, kOsc1Warp, double(mode)},
+                                {0, kOsc1WarpAmount, .4}, {0, kOsc2Warp, kWarpFm}, {0, kOsc2WarpAmount, .9}};
+        const auto plain = play("square-bass", 64, false, false, 44100, path);
+        path.push_back({0, kOsc1Morph, .000001});
+        path.push_back({989, kOsc1Morph, .5});
+        path.push_back({1881, kOsc1Morph, 1});
+        check(plain.audio == play("square-bass", 64, false, false, 44100, path).audio,
+              "same-wave morph preserves FM depth");
+    }
+    std::vector<std::vector<float>> voices;
+    for (int i = 0; i < 12; ++i)
+    {
+        std::vector<Event> settings;
+        if (i < 5)
+            settings = {{0, kMix1, 0}, {0, kMix2, 0}, {0, kSubShape, double(i)}, {0, kSubWidth, .5}};
+        else if (i < 8)
+            settings = {{0, kMix1, 0}, {0, kMix2, 0}, {0, kSub, 0}, {0, kNoise, .5}, {0, kNoiseColour, double(i - 5)}};
+        else
+            settings = {{0, kMix2, 0}, {0, kSub, 0}, {0, kOsc1Morph, 1}, {0, kOsc1Shape, (i - 8) / 3.}};
+        auto sound = play("square-bass", 64, false, false, 44100, settings).audio;
+        for (const auto& prior : voices)
+            check(sound != prior, "distinct source settings");
+        voices.push_back(sound);
+    }
+    for (int mode = 0; mode < kWarpModes; ++mode)
+    {
+        const std::vector<Event> edits{
+            {0, kOsc1Shape, .91}, {0, kOsc1Morph, .8}, {0, kOsc2Morph, 1}, {0, kSubShape, double(mode % 5)},
+            {0, kNoiseColour, double(mode % 3)}, {0, kNoise, .48}, {0, kOsc1Warp, double(mode)},
+            {0, kOsc2Warp, double(mode)}, {0, kOsc1WarpAmount, .67}, {0, kOsc2WarpAmount, .71},
+            {117, kPulse, .02}, {197, kOsc2Shape, .23}, {207, kOsc1, 2}, {371, kSubShape, kSubPulse},
+            {383, kSubWidth, .7}, {407, kOsc1Morph, 0}, {412, kOsc2, 1}, {451, kNoiseColour, kBand},
+            {589, kOsc1Morph, .8}, {617, kOsc2Morph, 0}, {1025, kOsc1WarpAmount, .95},
+            {1113, kOsc2WarpAmount, 1}, {2777, kOsc1Morph, 0}, {3109, kOsc2Morph, 1},
+            {3881, kSubShape, 0}, {4931, kNoiseColour, 0}, {4999, kOsc2Morph, 0}};
+        const auto ref = play("square-bass", 64, false, true, 44100, edits);
+        check(ref.audio != dry, "shape changes sound");
+        for (uint32_t n : {1u, 2u, 3u, 7u, 16u, 37u})
+        {
+            const auto split = play("square-bass", n, false, true, 44100, edits);
+            check(split.audio == ref.audio && split.ends == ref.ends, "source edits independent of block size");
+        }
+    }
+}
+
+Render checkStereoSplits(const std::vector<Event>& edits, double rate = 44100, bool live = false)
+{
+    const auto ref = play("square-bass", 64, false, live, rate, edits, false, true);
+    for (uint32_t n : {1, 3, 7, 16, 37})
+    {
+        const auto split = play("square-bass", n, false, live, rate, edits, false, true);
+        check(ref.endedIds == split.endedIds && ref.ends == split.ends, "stereo note ends");
+        if (ref.audio != split.audio || ref.right != split.right)
+        {
+            for (size_t i = 0; i < ref.audio.size(); ++i)
+                if (ref.audio[i] != split.audio[i] || ref.right[i] != split.right[i])
+                {
+                    std::fprintf(stderr, "id %u = %g (%zu edits, %g Hz, live %d), block %u at %zu, "
+                                         "L %.9g %.9g, R %.9g %.9g\n",
+                                 edits.front().id, edits.front().value, edits.size(), rate, live, n, i,
+                                 ref.audio[i], split.audio[i], ref.right[i], split.right[i]);
+                    break;
+                }
+            check(false, "stereo block split");
+        }
+    }
+    return ref;
+}
+
+void checkResetAndPan()
+{
+    Instance ins;
+    const auto* p = ins.p;
+    ins.preset("square-bass");
+    check(p->activate(p, 44100, 1, 64) && p->start_processing(p), "activate stereo reset");
+    State original;
+    original.save(p);
+    State wide = original;
+    auto put = [&](SynthParam id, double v) { std::memcpy(wide.bytes.data() + 3 + 12 * (id - 1) + 4, &v, 8); };
+    put(kUni1Count, 5);
+    put(kUni1Pan, 1);
+    put(kMix2, 0);
+    put(kSub, 0);
+    put(kNoise, 0);
+    put(kPulse, .01);
+    float left[64]{}, right[64]{};
+    float* channels[] = {left, right};
+    clap_audio_buffer_t buffer{};
+    buffer.channel_count = 2;
+    buffer.data32 = channels;
+    clap_process_t block{};
+    block.audio_outputs = &buffer;
+    block.audio_outputs_count = 1;
+    block.frames_count = 64;
+    Events ev;
+    Event note{0, 0, 48};
+    ev.queue.push_back(note.make(0));
+    block.in_events = &ev.input;
+    wide.load(p);
+    p->reset(p);
+    check(p->process(p, &block) != CLAP_PROCESS_ERROR, "hard pan");
+    check(std::all_of(left, left + 64, [](float x) { return x == 0; }) &&
+          std::any_of(right, right + 64, [](float x) { return x != 0; }), "pulse DC follows pan");
+    p->reset(p);
+    original.load(p);
+    check(p->process(p, &block) != CLAP_PROCESS_ERROR && !std::memcmp(left, right, sizeof left),
+          "reset then restore before process");
+    p->stop_processing(p);
+    p->deactivate(p);
+}
+
+void checkStereo()
+{
+    const auto dry = play("square-bass", 64);
+    check(play("square-bass", 64, false, false, 44100, {{0, kUni1Width, .2}, {0, kUni2Detune, 1},
+          {0, kUni1Blend, 0}, {0, kUni1Count, 8}, {0, kBCutoff, .82}, {0, kRoute1Source, srcEnv3}}).audio ==
+          dry.audio, "unison off and incomplete routes bypass all new processing");
+    std::vector<Event> u{{0, kUni1Count, 5}, {0, kUni2Count, 4}, {0, kNoteBlend, 2}, {199, kUni1Phase, .37},
+                          {937, kUni2Blend, .64}, {1111, kUni1Detune, .23}, {3300, kUni2Pan, -.32}};
+    // Panning a muted modulator brings up the stereo renderer mid-note.
+    // Keep the audible FM oscillator's feedback phase through the switch.
+    std::vector<Event> fm{{0, kOsc1, 0}, {0, kOsc2, 0}, {0, kMix1, 1}, {0, kMix2, 0}, {0, kSub, 0},
+        {0, kNoise, 0}, {0, kOsc1Warp, kWarpFm}, {0, kOsc1WarpAmount, .8},
+        {0, kOsc2Warp, kWarpFm}, {0, kOsc2WarpAmount, .72}};
+    const auto original = play("square-bass", 64, false, false, 44100, fm);
+    fm.push_back({1002, kUni2Pan, .2});
+    const auto switched = play("square-bass", 64, false, false, 44100, fm, false, true);
+    for (size_t i = 1002; i < 3761; ++i)
+        check(std::abs(original.audio[i] - switched.audio[i]) < 1.e-5f, "central FM history");
+    const auto ref = checkStereoSplits(u);
+    check(ref.audio != ref.right && ref.audio != dry.audio, "audible stereo stacks");
+    const auto mono = play("square-bass", 64, false, false, 44100, u, true);
+    for (size_t i = 0; i < ref.audio.size(); ++i)
+        check(mono.audio[i] == .5f * (ref.audio[i] + ref.right[i]), "mono fold");
+    u.insert(u.end(), {{0, kOsc1Warp, kWarpSync}, {0, kOsc1WarpAmount, .64}, {0, kOsc2Warp, kWarpFm},
+            {0, kOsc2WarpAmount, .25}, {0, kOsc1Morph, .51}, {0, kOsc2Morph, 1}, {3011, kUni1Count, 8},
+            {4211, kOsc1Warp, kWarpFm}, {4901, kSubShape, kSubPulse}, {5119, kNoiseColour, kBand}});
+    checkStereoSplits(u, 48000, true);
+    checkStereoSplits({{0, kUni1Count, 5}, {0, kOsc1Warp, kWarpFm}, {0, kOsc1WarpAmount, .2},
+                       {0, kOsc2Warp, kWarpFm}, {0, kOsc2WarpAmount, .7}, {0, kRelease, 0},
+                       {0, kTrigger, 2}, {0, kOsc2, 0}, {6909, 0, -48}});
+    checkStereoSplits({{0, kUni1Count, 8}, {0, kUni1Width, 0}, {1901, kUni1Count, 1},
+                       {2701, kUni2Count, 2}, {2701, kUni2Width, 0}}, 96000);
+    const auto centered = play("square-bass", 64, false, false, 44100, {{0, kUni1Count, 4}, {0, kUni1Width, 0}});
+    check(centered.audio == centered.right, "zero width is centred");
+}
+
+void checkFiltersAndRoutes()
+{
+    const auto dry = play("square-bass", 64);
+    for (auto bypass : {kFilterA, kBWet})
+    {
+        const bool b = bypass == kBWet;
+        const auto mute = play("square-bass", 64, false, false, 44100,
+                               {{0, kUni1Count, b ? 2. : 1.}, {0, kFilterB, double(b)}, {0, kBWet, 1},
+                                {1250, bypass, double(!b)}, {1350, kMix1, 0}, {1350, kMix2, 0},
+                                {1350, kSub, 0}, {1350, kNoise, 0}, {3207, bypass, double(b)}}, false, true);
+        for (int i = 3207; i < 3239; ++i)
+            check(std::abs(mute.audio[i]) < .0001f && std::abs(mute.right[i]) < .0001f, "no stale filter burst");
+    }
+    for (int a = 0; a <= 7; ++a)
+    {
+        std::vector<Event> filters{{0, kFilterA, double(a)}, {0, kADrive, .55}, {0, kAFm, .45},
+                                   {0, kUni2Count, 3}, {841, kResonance, 1}, {1923, kCutoff, .03},
+                                   {4601, kCutoff, 1}, {7007, kAFm, .84}};
+        const auto single = checkStereoSplits(filters);
+        if (a)
+            check(play("square-bass", 64, false, false, 44100, {{0, kFilterA, double(a)}}).audio != dry.audio,
+                  "filter A changes the sound");
+        filters.insert(filters.end(), {{0, kFilterB, double(a + 4)}, {0, kBWet, .71}, {0, kBRes, .94},
+                                      {1409, kRouting, 1}, {2601, kBCutoff, .72}, {3950, kBDrive, .4},
+                                      {5927, kFilterB, 2}, {6153, kFilterA, 0}, {6333, kFilterB, 0}});
+        check(checkStereoSplits(filters).audio != single.audio, "second filter is audible");
+    }
+    for (int model = 1; model <= 11; ++model)
+    {
+        std::vector<Event> b{{0, kFilterB, double(model)}, {0, kBWet, .8}, {0, kBCutoff, .4}};
+        const auto serial = play("square-bass", 64, false, false, 44100, b);
+        b.push_back({0, kRouting, 1});
+        const auto parallel = play("square-bass", 64, false, false, 44100, b);
+        check(serial.audio != dry.audio && parallel.audio != serial.audio, "serial and parallel signal paths");
+    }
+    std::vector<Event> matrix{{0, kUni1Count, 4}, {0, kUni2Count, 7}, {0, kFilterA, 2},
+                              {0, kFilterB, 10}, {0, kOsc1Warp, kWarpSync}, {0, kMacro1, .6}, {0, kWheel, .45},
+                              {0, kLfo3Shape, 5}, {0, kLfo3Rate, 1}, {0, kEnv2Delay, .12}, {0, kEnv2Hold, .17}};
+    const int sources[] = {srcEnv2, srcEnv3, srcLfo2, srcLfo3, srcLfo4, srcWheel, srcMacro1, srcRandom};
+    const int dests[] = {dstCut, dstMorph1, dstSpread1, dstRate4, dstPan2, dstBRes, dstWarp1, dstCut};
+    for (int i = 0; i < 8; ++i)
+    {
+        const clap_id id = kRoute1Source + i * 3;
+        matrix.insert(matrix.end(), {{0, id, double(sources[i])}, {0, id + 1, double(dests[i])},
+                                    {0, id + 2, i % 2 ? -.27 : .38}});
+    }
+    matrix.insert(matrix.end(), {{143, kRoute5Dest, dstLevel}, {413, kRoute1Source, srcPressure},
+                                 {913, kRoute2Source, srcKey}, {3093, kModScale, 0}, {3174, kModScale, 1},
+                                 {3912, kRoute3Source, 0}, {7113, kRoute8Depth, .74}});
+    checkStereoSplits(matrix);
+    checkStereoSplits(matrix, 48000, true);
+    for (int source = 1; source < srcCount; ++source)
+    {
+        std::vector<Event> route{{0, kRoute8Source, double(source)}, {0, kRoute8Dest, dstPan}, {0, kRoute8Depth, .76},
+                                 {0, kMacro1, .45}, {0, kMacro2, .33}, {0, kMacro3, .66}, {0, kMacro4, .8},
+                                 {0, kWheel, .54}};
+        const auto mod = play("square-bass", 64, false, false, 44100, route, false, true);
+        check(mod.audio != mod.right, "each matrix source can move stereo pan");
+        route.push_back({0, kModScale, 0});
+        check(play("square-bass", 64, false, false, 44100, route).audio == dry.audio, "zero modulation bypass");
+    }
+}
+
+void checkWarps()
+{
+    const auto plain = play("square-bass", 64);
+    const auto offAmount =
+        play("square-bass", 64, false, false, 44100, {{0, kOsc1WarpAmount, .7}, {0, kOsc2WarpAmount, .3}});
+    check(offAmount.audio == plain.audio, "an amount with the warp Off changes nothing");
+    for (int mode = 1; mode < kWarpModes; ++mode)
+        for (auto key : {"square-bass", "saw-pad", "keys"})
+        {
+            const std::vector<Event> warp{{0, kOsc1Warp, double(mode)},      {0, kOsc1WarpAmount, .6},
+                                          {0, kOsc2Warp, double(mode)},      {0, kOsc2WarpAmount, .35},
+                                          {2219, kOsc1WarpAmount, .9},       {4500, kOsc2Warp, double(mode % 9 + 1)},
+                                          {5313, kOsc1Warp, double(kWarpOff)}, {7777, kOsc1Warp, double(mode)}};
+            const auto ref = play(key, 64, false, false, 44100, warp);
+            check(ref.audio != play(key, 64).audio, "a warp changes the sound");
+            float peak = 0.f;
+            for (float x : ref.audio)
+                peak = std::max(peak, std::fabs(x));
+            check(peak > 0.f && peak <= 1.f, "a warp stays under the output ceiling");
+            for (uint32_t n : {1, 7, 37})
+            {
+                const auto split = play(key, n, false, false, 44100, warp);
+                check(split.audio == ref.audio && split.ends == ref.ends, "warp block splits");
+            }
+        }
+}
+
 void checkHarmony()
 {
     // The sub can cross the four-lane edge limit before either main oscillator.
@@ -950,7 +1470,7 @@ void checkHarmony()
     const std::vector<Event> high{{0, kOsc2Interval, -24}, {0, kSubInterval, 24}, {502, 0, 108},
                                   {511, kMix1, .6}, {524, kDrive, .52}, {531, kPulse, .23}, {568, kSub, .75},
                                   {585, 0, 112}, {628, kOsc2Interval, 24}, {659, 0, 113}, {809, 0, 67},
-                                  {863, kSubInterval, -24}, {1011, kTuning, 0}, {1335, 102, -1}};
+                                  {863, kSubInterval, -24}, {1011, kTuning, 0}, {1335, 302, -1}};
     const auto one = play("minor-stab", 1, false, false, 44100, high);
     for (uint32_t block : {2, 3, 4, 7, 15, 16, 37, 64})
     {
@@ -979,6 +1499,7 @@ int main(int argc, char** argv)
     check(entry && entry->init(argv[1]), "clap_entry");
     factory = static_cast<const clap_plugin_factory_t*>(entry->get_factory(CLAP_PLUGIN_FACTORY_ID));
     check(factory != nullptr, "factory");
+    checkFactory(entry);
     checkState();
     checkScreen();
     checkControlSpans();
@@ -987,6 +1508,11 @@ int main(int argc, char** argv)
     checkSustain();
     checkContour();
     checkHarmony();
+    checkWarps();
+    checkShapes();
+    checkResetAndPan();
+    checkStereo();
+    checkFiltersAndRoutes();
     // Recorded through the CLAP process entry point after the sound changes and before tuning for speed.
     struct Golden
     {

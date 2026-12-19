@@ -59,15 +59,21 @@ void PluginBase::setFromHost(uint32_t index, double v)
 
 void PluginBase::syncParams()
 {
-    // Clear before reading. An edit racing the scan will request another pass.
-    editsPending_.exchange(false, std::memory_order_acquire);
-    for (uint32_t i = 0; i < def_.paramCount; ++i)
+    // An edit racing this exchange leaves its bit set for the next call.
+    uint32_t pending = editsPending_.exchange(0, std::memory_order_acquire);
+    while (pending)
     {
-        const double v = values_[i].load(std::memory_order_relaxed);
-        if (v != applied_[i])
+        const uint32_t start = 6u * __builtin_ctz(pending);
+        pending &= pending - 1;
+        const uint32_t stop = std::min(def_.paramCount, start + 6);
+        for (uint32_t i = start; i < stop; ++i)
         {
-            applied_[i] = v;
-            onParamChanged(i, v);
+            const double v = values_[i].load(std::memory_order_relaxed);
+            if (v != applied_[i])
+            {
+                applied_[i] = v;
+                onParamChanged(i, v);
+            }
         }
     }
 }
@@ -89,9 +95,14 @@ void PluginBase::setAllFromMain(const double* values)
 {
     endScreenGesture();
     patch_.fetch_add(1, std::memory_order_release);
+    uint32_t changed = 0;
     for (uint32_t i = 0; i < def_.paramCount; ++i)
-        values_[i].store(clamp(i, values[i]), std::memory_order_relaxed);
-    editsPending_.store(true, std::memory_order_release);
+    {
+        const double next = clamp(i, values[i]);
+        if (next != values_[i].exchange(next, std::memory_order_relaxed))
+            changed |= 1u << (i / 6);
+    }
+    editsPending_.fetch_or(changed, std::memory_order_release);
     screenChanged();
 }
 
@@ -110,7 +121,7 @@ void PluginBase::editFromScreen(uint32_t index, double v, Gesture gesture)
     v = clamp(index, v);
     const bool changed = value(index) != v;
     values_[index].store(v, std::memory_order_relaxed); // heard from the next block on, shown at once
-    editsPending_.store(true, std::memory_order_release);
+    editsPending_.fetch_or(1u << (index / 6), std::memory_order_release);
     uint32_t w = queueWrite_.load(std::memory_order_relaxed);
     // Each open axis needs room for its final value and END, even after a long drag.
     const uint32_t free = kQueueSize - (w - queueRead_.load(std::memory_order_acquire));
@@ -194,7 +205,7 @@ bool PluginBase::sendScreenEdits(const clap_output_events_t* out)
     {
         const auto slot = r % kQueueSize;
         const ScreenEdit& edit = queue_[slot];
-        if (compact && skip[slot])
+        if (edit.type == UINT16_MAX || (compact && skip[slot]))
             continue;
         // Once the patch changes, only complete gestures the host already saw.
         const bool end = edit.type == CLAP_EVENT_PARAM_GESTURE_END;
@@ -225,6 +236,35 @@ bool PluginBase::sendScreenEdits(const clap_output_events_t* out)
     if (r == w && rescanAfterDrain_.load(std::memory_order_acquire) && host_->request_callback)
         host_->request_callback(host_);
     return r == w;
+}
+
+// If a flush or process output filled up, the host can still change a
+// parameter before the retry. Keep gesture boundaries balanced, but never
+// replay the older value after that edit. Only the consumer owns [read,stop).
+void PluginBase::supersedePending(const clap_input_events_t* in, uint32_t stop)
+{
+    if (!in)
+        return;
+    const uint32_t count = in->size(in);
+    if (!count)
+        return;
+    bool changed[kMaxParams]{};
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const auto* h = in->get(in, i);
+        if (h->space_id == CLAP_CORE_EVENT_SPACE_ID && h->type == CLAP_EVENT_PARAM_VALUE)
+        {
+            const int index = indexOf(reinterpret_cast<const clap_event_param_value_t*>(h)->param_id);
+            if (index >= 0)
+                changed[index] = true;
+        }
+    }
+    for (uint32_t i = queueRead_.load(std::memory_order_relaxed); i != stop; ++i)
+    {
+        auto& edit = queue_[i % kQueueSize];
+        if (edit.type == CLAP_EVENT_PARAM_VALUE && changed[edit.index])
+            edit.type = UINT16_MAX;
+    }
 }
 
 // The flag and the values it is about are different atomics. The two fences make sure that either render reads the
@@ -361,7 +401,7 @@ struct Glue
     {
         auto& s = self(p);
         s.sampleRate_ = rate;
-        s.editsPending_.store(false, std::memory_order_relaxed); // onReset reads the entire patch below
+        s.editsPending_.store(0, std::memory_order_relaxed); // onReset reads the entire patch below
         for (uint32_t i = 0; i < s.def_.paramCount; ++i)
             s.applied_[i] = s.value(i);
         s.active_ = s.onActivate(rate);
@@ -370,7 +410,14 @@ struct Glue
     static void deactivate(const clap_plugin_t* p) { self(p).active_ = false; }
     static bool startProcessing(const clap_plugin_t*) { return true; }
     static void stopProcessing(const clap_plugin_t*) {}
-    static void reset(const clap_plugin_t* p) { self(p).onReset(); }
+    static void reset(const clap_plugin_t* p)
+    {
+        auto& s = self(p);
+        s.editsPending_.exchange(0, std::memory_order_acquire);
+        for (uint32_t i = 0; i < s.def_.paramCount; ++i)
+            s.applied_[i] = s.value(i);
+        s.onReset();
+    }
     static clap_process_status process(const clap_plugin_t* p, const clap_process_t* pr)
     {
         auto& s = self(p);
@@ -398,6 +445,8 @@ struct Glue
     static clap_process_status processEdits(PluginBase& s, const clap_process_t* pr)
     {
         const bool sent = s.sendScreenEdits(pr->out_events);
+        if (!sent)
+            s.supersedePending(pr->in_events, s.queueWrite_.load(std::memory_order_acquire));
         if (s.editsPending_.load(std::memory_order_relaxed))
             s.syncParams();
         const auto result = s.onProcess(pr);
@@ -485,6 +534,8 @@ struct Glue
         // never be told after (and win over) the host's newer same-flush value for that parameter. The engine
         // ends on the host's value either way; only the report order changes.
         const bool sent = s.sendScreenEdits(out);
+        if (!sent)
+            s.supersedePending(in, s.queueWrite_.load(std::memory_order_acquire));
         const uint32_t n = in ? in->size(in) : 0;
         for (uint32_t i = 0; i < n; ++i)
             s.paramEvent(in->get(in, i));

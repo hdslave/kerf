@@ -9,6 +9,7 @@
 #include "dsp.h"
 #include "engine.h"
 #include "plugin_base.h"
+#include "stereo.h"
 
 #include <sixteen/screen-v1.h>
 
@@ -54,22 +55,99 @@ enum SynthParam : clap_id
     kNoteBlend,
     kOsc2Interval,
     kSubInterval,
-    kTuning
+    kTuning,
+    kOsc1Warp,
+    kOsc1WarpAmount,
+    kOsc2Warp,
+    kOsc2WarpAmount,
+    kOsc1Shape,
+    kOsc1Morph,
+    kOsc2Shape,
+    kOsc2Morph,
+    kSubShape,
+    kSubWidth,
+    kNoiseColour,
+    kUni1Count,
+    kUni1Detune,
+    kUni1Blend,
+    kUni1Width,
+    kUni1Phase,
+    kUni1Pan,
+    kUni2Count,
+    kUni2Detune,
+    kUni2Blend,
+    kUni2Width,
+    kUni2Phase,
+    kUni2Pan,
+    kFilterA,
+    kADrive,
+    kAFm,
+    kAWet,
+    kFilterB,
+    kBCutoff,
+    kBRes,
+    kBDrive,
+    kRouting,
+    kBWet,
+    kEnv2Delay,
+    kEnv2Attack,
+    kEnv2Hold,
+    kEnv2Decay,
+    kEnv2Sustain,
+    kEnv2Release,
+    kEnv3Delay,
+    kEnv3Attack,
+    kEnv3Hold,
+    kEnv3Decay,
+    kEnv3Sustain,
+    kEnv3Release,
+    kLfo2Shape,
+    kLfo2Rate,
+    kLfo3Shape,
+    kLfo3Rate,
+    kLfo4Shape,
+    kLfo4Rate,
+    kMacro1,
+    kMacro2,
+    kMacro3,
+    kMacro4,
+    kWheel,
+    kModScale,
+    kRoute1Source,
+    kRoute1Dest,
+    kRoute1Depth,
+    kRoute2Source,
+    kRoute2Dest,
+    kRoute2Depth,
+    kRoute3Source,
+    kRoute3Dest,
+    kRoute3Depth,
+    kRoute4Source,
+    kRoute4Dest,
+    kRoute4Depth,
+    kRoute5Source,
+    kRoute5Dest,
+    kRoute5Depth,
+    kRoute6Source,
+    kRoute6Dest,
+    kRoute6Depth,
+    kRoute7Source,
+    kRoute7Dest,
+    kRoute7Depth,
+    kRoute8Source,
+    kRoute8Dest,
+    kRoute8Depth,
 };
-constexpr uint32_t kSynthParamCount = kTuning;
+constexpr uint32_t kSynthParamCount = kRoute8Depth;
+constexpr int kSynthBanks = 24;
+// The ids from here on are the sound features added after 0.6.7. They take their own render and control paths.
+constexpr uint32_t kFirstFeatureParam = kOsc1Warp;
 inline uint32_t synthIndex(SynthParam id)
 {
     return id - 1;
 }
 
-struct SynthPreset
-{
-    const char* key;
-    const char* name;
-    double values[kSynthParamCount];
-};
-extern const SynthPreset kSynthPresets[];
-extern const uint32_t kSynthPresetCount;
+bool factoryPatch(const char* key, const ParamInfo* params, double (&patch)[kSynthParamCount]);
 
 class Synth;
 
@@ -78,7 +156,7 @@ class SynthScreen
   public:
     explicit SynthScreen(Synth& synth) : synth_(synth) {}
     void open(int width, int height);
-    void close() { endDrag(); }
+    void close() { endDrag(); pick_ = 0; slide_ = false; valid_ = false; }
     uint32_t paint(Canvas& c, bool full, sixteen_screen_rect_t* dirty, uint32_t maxDirty);
     bool touch(int32_t phase, int32_t x, int32_t y);
     bool selectorTurn(int32_t delta);
@@ -110,6 +188,8 @@ class SynthScreen
     void chooseBank(int bank);
     void edit(SynthParam id, double v, PluginBase::Gesture gesture);
     bool begin(int x, int y);
+    void pickTarget(int x, int y);
+    void finishPick(int dest);
     void move(int x, int y);
     void endDrag(bool release = false);
 
@@ -122,6 +202,8 @@ class SynthScreen
     SynthParam selected_ = kOsc1, drag_{};
     Axis axis_ = Axis::Pending;
     bool started_ = false, fine_ = false;
+    uint8_t pick_ = 0; // one-based route, only while choosing its destination
+    bool slide_ = false;
     int lastX_ = 0, lastY_ = 0;
 };
 
@@ -151,6 +233,10 @@ class Synth final : public PluginBase
     void noteOff(const clap_event_note_t& n, bool choke, const clap_output_events_t* out);
     void expression(const clap_event_note_expression_t& n);
     void render(float* left, float* right, uint32_t frames, uint32_t time, const clap_output_events_t* out);
+    // Patches with any feature on (synth_features.cpp).
+    void renderFeatures(float* left, float* right, uint32_t frames, uint32_t time, const clap_output_events_t* out);
+    void renderStereo(float* left, float* right, uint32_t frames, uint32_t time, const clap_output_events_t* out);
+    void featureParamChanged(clap_id id, double value);
     void endVoice(const VoiceId& id, uint32_t time, const clap_output_events_t* out);
     void updateRate(clap_id id, float value);
     void updateGlide();
@@ -178,7 +264,7 @@ class Synth final : public PluginBase
         if (! r.settled())
             rampsMoving_ = true;
     }
-    float valueOf(SynthParam id) const { return static_cast<float>(value(synthIndex(id))); }
+    float valueOf(SynthParam id) const { return static_cast<float>(appliedValue(synthIndex(id))); }
     void retrigger(float targetSemi, bool keepPitch);
     void adopt(const VoiceId& note, bool fresh);
     int newestHeld() const;
@@ -208,6 +294,9 @@ class Synth final : public PluginBase
     mutable float cutoffHz_ = 1000.f;
     // Read on every render, including when the controls are at rest.
     mutable bool rampsMoving_ = false;
+    // Any feature on. It sits in the padding after rampsMoving_, on a line every render call reads, so the stock
+    // fields keep their offsets and the check adds no data line.
+    bool featured_ = false;
     std::atomic<uint32_t> voiceMask_{0};
     uint32_t blendLeft_ = 0;
     float previous_ = 0;
@@ -224,6 +313,9 @@ class Synth final : public PluginBase
     bool pure_ = false;
     float nextOsc2_ = 1.f, nextSub_ = .5f;
     SynthScreen screen_{*this};
+    // Read only while a feature is on. Kept after everything the stock path reads.
+    WarpVoice warp_{};
+    StereoState stereo_{};
 };
 
 } // namespace kerf

@@ -621,6 +621,63 @@ int main(int argc, char** argv)
     };
     ok = checkPwmAndBlamp() && ok;
 
+    // With both warps Off, the warped loop is the plain loop: the same samples and the same voice state, for every
+    // waveform pair and filter, with the source ramps settled or moving. Spans end on the voice ticks, as in Synth.
+    for (int moving = 0; moving < 2; ++moving)
+        for (int w1 = 0; w1 < 3; ++w1)
+            for (int w2 = 0; w2 < 3; ++w2)
+                for (int mode = 0; mode < 2; ++mode)
+                {
+                    kerf::Voice a{};
+                    kerf::VoiceId id{};
+                    prime(a, id, 45 + 7 * w1 + w2, .8f, kerf::kEnvAttack, 0.f);
+                    kerf::Voice b = a;
+                    kerf::Frame fa = musical(w1, w2);
+                    fa.mLp = mode == 0 ? 1.f : 0.f;
+                    fa.mBp = mode == 1 ? 1.f : 0.f;
+                    kerf::Frame fb = fa;
+                    kerf::Sources sa{};
+                    for (kerf::Ramp* r : {&sa.mix1, &sa.mix2, &sa.sub, &sa.noise, &sa.drive, &sa.smooth, &sa.pulse})
+                        r->setLength(441);
+                    sa.mix1.snap(fa.mix1);
+                    sa.mix2.snap(fa.mix2);
+                    sa.sub.snap(.4f);
+                    sa.noise.snap(.05f);
+                    sa.drive.snap(.3f);
+                    sa.smooth.snap(0.f);
+                    sa.pulse.snap(.5f);
+                    if (moving)
+                    {
+                        sa.mix1.setTarget(.2f);
+                        sa.pulse.setTarget(.8f);
+                        sa.drive.setTarget(.9f);
+                        sa.sub.setTarget(0.f);
+                    }
+                    kerf::Sources sb = sa;
+                    sa.read(fa);
+                    sb.read(fb);
+                    kerf::WarpVoice warp{};
+                    constexpr uint32_t n = 1024;
+                    std::vector<float> la(n), lb(n);
+                    bool same = true;
+                    for (uint32_t at = 0; at < n;)
+                    {
+                        const bool tick = a.until == kerf::kSnap || a.until == 0;
+                        const uint32_t span = std::min<uint32_t>(n - at, tick ? kerf::kControlFrames : a.until);
+                        const uint32_t ra = kerf::renderSources(a, id, fa, sa, span, 44100.f, la.data() + at);
+                        const uint32_t rb = kerf::renderWarped(b, id, fb, sb, warp, span, 44100.f, lb.data() + at);
+                        same = same && ra == rb;
+                        at += span;
+                    }
+                    if (! same || std::memcmp(la.data(), lb.data(), n * sizeof(float)) != 0 ||
+                        std::memcmp(&a, &b, sizeof a) != 0)
+                    {
+                        std::fprintf(stderr, "warp Off differs from the plain loop: waves %d %d mode %d moving %d\n", w1,
+                                     w2, mode, moving);
+                        ok = false;
+                    }
+                }
+
     if (! ok)
     {
         std::fprintf(stderr, "engine test failed\n");

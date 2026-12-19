@@ -28,10 +28,14 @@ class Canvas
     void setClip(const Rect& r) { clip_ = r.intersect({0, 0, w_, h_}); }
 
     void fill(const Rect& r, uint32_t argb);
+    // Contiguous spans on one row / column. Caller supplies an exclusive end.
+    void row(int x, int y, int end, uint32_t color);
+    void column(int x, int y, int end, uint32_t color);
+    void bands(int x, int top, int first, int second, int bottom, uint32_t a, uint32_t b, uint32_t c);
     void blit565(int x, int y, const uint16_t* row, int width);
     void outline(const Rect& r, uint32_t argb, int thickness = 2);
+    void wire(int x, int y, int x1, int y1, uint32_t argb);
     void line(int x0, int y0, int x1, int y1, uint32_t argb);
-    void disc(int cx, int cy, int radius, uint32_t argb);
     enum Face { Label, Value, Display };
     // Coordinates start at the cap line. Display is a digits-only face.
     int text(int x, int y, const char* s, Face face, uint32_t argb, int tracking = 0);

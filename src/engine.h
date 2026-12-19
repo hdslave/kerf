@@ -151,6 +151,83 @@ struct Sources
 uint32_t renderSources(Voice& voice, const VoiceId& id, Frame& frame, Sources& sources,
                        uint32_t count, float sampleRate, float* out);
 
+// Oscillator warps. A warp reshapes one oscillator's cycle as it plays, with no wavetable: the oscillator's own
+// band-limited edges follow the warped phase, and a warp that adds a jump adds its own correction at that jump.
+// The fast kernels never read this. The synth renders through renderWarped only for an active warp, morph,
+// sub shape or noise colour. Old patches stay on the original path.
+enum WarpMode : int
+{
+    kWarpOff = 0,
+    kWarpSync,     // a hard-synced copy up to four octaves above, reset every cycle
+    kWarpWindow,   // the same copy faded to zero at each reset, so the reset is smooth
+    kWarpBendUp,   // the cycle hurries through its start and lingers at its end
+    kWarpBendDown, // the reverse
+    kWarpAsymUp,   // the first half of the cycle is squeezed into less time
+    kWarpAsymDown, // the first half is stretched
+    kWarpSqueeze,  // the whole cycle plays in less time, then the rest is silent
+    kWarpFm,       // the phase follows the other oscillator (Osc 1 from Osc 2, Osc 2 from Osc 1)
+    kWarpQuantize, // the output steps through fewer levels
+    kWarpModes
+};
+
+enum SubShape { kSubSquare, kSubSine, kSubTriangle, kSubSaw, kSubPulse };
+enum NoiseColour { kWhite, kPink, kBand };
+constexpr int kMorphWave = 3;
+inline float subWidth(float knob) { return .125f + .375f * knob; }
+
+struct WarpOsc
+{
+    int mode = kWarpOff;
+    float amount = 0.f;
+    // Set by tuneWarp on every voice tick from the amount, the waveform and the oscillator's step.
+    uint32_t ratioQ16 = 65536;   // Sync and Window: copies per cycle, 16.16
+    float jump = 0.f;            // Sync: the waveform's jump at the reset. Squeeze: the jump into the silence
+    float startJump = 0.f;       // Squeeze: the jump out of the silence at the start of the cycle
+    float k = 1.f;               // Bend: the curve's knee
+    float split = .5f;           // Asym: the point that becomes half a cycle
+    float slopeA = 1.f, slopeB = 1.f;
+    uint32_t stepA = 0, stepB = 0; // Asym: the oscillator step on each side of the split. Squeeze: in the cycle
+    uint32_t edge = 0xffffffffu;   // Squeeze: where the silence starts, as a phase
+    float scale = 1.f;             // Squeeze: cycles of the waveform per cycle of the oscillator
+    float depth = 0.f;             // FM: peak phase offset, in cycles
+    float levels = 128.f, invLevels = 1.f / 128.f; // Quantize
+    // A linear combination of four waveforms at the same phase. A zero morph bypasses it.
+    float shape = 0.f, morph = 0.f;
+    float sine = 0.f, tri = 0.f, saw = 0.f, square = 0.f, gain = 0.f;
+    int base = -1, wave = 0;
+    // Running state.
+    uint32_t lastPhase = 0; // FM: the warped phase of the previous sample
+    float last = 0.f;       // this oscillator's unscaled output on the previous sample
+};
+
+struct WarpVoice
+{
+    WarpOsc osc[2];
+    int subShape = kSubSquare, noiseColour = kWhite;
+    uint32_t subPw = phaseOf(subWidth(0.f));
+    float low = 0, mid = 0, high = 0;
+    bool extraSources() const { return subShape != kSubSquare || noiseColour != kWhite; }
+    bool active() const
+    {
+        return osc[0].mode || osc[1].mode || osc[0].morph || osc[1].morph || extraSources();
+    }
+};
+
+// Returns the wave index used by the feature mixer. Call again after changing the shape, morph or base.
+int prepareShape(WarpOsc& osc, int base);
+void renderLayer(WarpOsc& w, uint32_t phase, uint32_t step, uint32_t pw, const float* mod, float* out,
+                 uint32_t count, const uint32_t* widths);
+// A schematic for the panel. The state is local to the drawing thread.
+void previewOscillators(WarpOsc* pair, int wave1, int wave2, float pulse, int which, float* out, int count);
+
+// Derive a warp's coefficients. pw is the pulse width as a phase.
+void tuneWarp(WarpOsc& warp, int wave, uint32_t step, uint32_t pw);
+
+// renderSources for a voice with a warp on: one sample at a time, tuning on the voice clock as before, and the warps'
+// coefficients follow each retune.
+uint32_t renderWarped(Voice& voice, const VoiceId& id, Frame& frame, Sources& sources, WarpVoice& warp,
+                      uint32_t count, float sampleRate, float* out);
+
 struct EndEvent
 {
     uint32_t frame;
