@@ -1,4 +1,6 @@
-# hdslave Kerf 0.6.7
+# hdslave Kerf 0.6.8
+
+**Current release 0.6.8**. Umber Saw and Flare Saw Alt add two saw bass voicings.
 
 A monophonic subtractive synthesizer for the Pioneer DJ TORAIZ SP-16, built to [sp16plugins](https://github.com/hdslave/sp16plugins) SPEC 0.2. The CLAP id is `com.hdslave.kerf` and the file is `Kerf.clap`. Both are permanent once a project has saved them. Kerf is a working name.
 
@@ -142,6 +144,8 @@ The four original presets keep their keys and settings. Saw Pad (`saw-pad`) foll
 - **Velvet Major** (`velvet-major`) stacks a pure major third and fifth above the root with a sustained envelope.
 - **Minor Stab** (`minor-stab`) pairs a square and saw with a short filter sweep and a fifth from the sub.
 - **Deep Fifth** (`deep-fifth`) combines a pure fifth with a square two octaves below the root. Try MIDI note 57.
+- **Umber Saw** (`umber-saw`) layers two saws over a square sub. Hold MIDI note 36 to hear the resonant sweep settle into the low mids.
+- **Flare Saw Alt** (`flare-saw`) is a separate, brighter alternative to Rubber Bass. It opens the filter wider on each attack. Noise adds a bright edge above the two saws and sub.
 
 State version 1 keeps the CLAP id, filename, existing preset keys, first 34 parameter ids and first eight encoder pages. Osc 2 interval, Sub interval and Tuning use ids 35–37. When absent they load as 0, −12 and Equal. The Detune setting of each saved patch stays intact.
 
@@ -216,7 +220,7 @@ The L1 model uses separate 32 KiB four-way caches with 32-byte lines. The table 
 | 0.6.5 | `96fd53322df8a72f68f1d8daa69e95ccab343d855546bfdb4f2cd0ff371f8487` |
 | 0.6.6 | `49a24dc0f01b53c613e3f60143ca520b73df0dca62ac5ff00ddd525ed34f0710` |
 
-The separate voice benchmark returns `0661c22c`, `e38ae5f8` and `738c3908` after 1, 100 and 200 blocks. The ARM plug-in test checks all seventeen preset fingerprints. Desktop and unit tests cover block splits, output bounds, note ends, automation, live preset changes and state recall.
+The separate voice benchmark returns `0661c22c`, `e38ae5f8` and `738c3908` after 1, 100 and 200 blocks. The ARM plug-in test checks all nineteen preset fingerprints. Desktop and unit tests cover block splits, output bounds, note ends, automation, live preset changes and state recall.
 
 ## Build
 

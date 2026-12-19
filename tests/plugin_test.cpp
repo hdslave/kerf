@@ -999,7 +999,8 @@ int main(int argc, char** argv)
         {"glass-keys", 0xa2ab07c6u}, {"touch-bass", 0x666361eeu},
         {"drop-kick", 0xda763e36u}, {"scoop-lead", 0xc5871f43u}, {"phase-pluck", 0x8a14a350u},
         {"rubber-bass", 0x5239bb82u}, {"bloom-keys", 0x5bed78e4u}, {"offbeat", 0x887a66eau},
-        {"velvet-major", 0x1d6054a6u}, {"minor-stab", 0x5145a2dcu}, {"deep-fifth", 0x598d6b8au}};
+        {"velvet-major", 0x1d6054a6u}, {"minor-stab", 0x5145a2dcu}, {"deep-fifth", 0x598d6b8au},
+        {"umber-saw", 0xf628e949u}, {"flare-saw", 0x6fcd8a86u}};
     for (const auto& preset : presets)
     {
         const auto* key = preset.key;
@@ -1023,7 +1024,7 @@ int main(int argc, char** argv)
     for (double rate : {48000., 96000.})
         for (auto key : {"square-punch", "smooth-lead", "touch-bass", "glass-keys",
                          "drop-kick", "scoop-lead", "phase-pluck", "rubber-bass", "bloom-keys", "offbeat",
-                         "velvet-major", "minor-stab", "deep-fifth"})
+                         "velvet-major", "minor-stab", "deep-fifth", "umber-saw", "flare-saw"})
         {
             const auto ref = play(key, 64, false, false, rate);
             const auto split = play(key, 1, true, false, rate);

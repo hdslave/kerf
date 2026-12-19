@@ -1,4 +1,4 @@
-hdslave Kerf 0.6.7
+hdslave Kerf 0.6.8
 ==================
 
 A monophonic subtractive synthesizer for the SP-16 (CLAP id com.hdslave.kerf).
