@@ -202,7 +202,7 @@ Read the front edge of each graph. The fine lines behind it repeat the same shap
 
 ![Kerf Edit view with the six Sound controls](docs/kerf-editor.png)
 
-Tap **Edit** to reach all 118 parameters. Choose a section on the top row and a page on the row below it. Each of the 24 pages lines up six controls with K1–K6. Kerf asks the host to select that bank for K1–K6 when you tap it or return to the track. If you changed the encoder page separately, tap the bank again to bring it back. Older DriftOS builds may require switching to **Play** and back to **Edit**. Turn the big knob to browse one bank per detent. Press it or tap **Play** to return to the performance view and the Sound bank.
+Tap **Edit** to reach all 118 parameters. Choose a section on the top row and a page on the row below it. Each of the 24 pages lines up six controls with K1–K6. Kerf asks the host to select that bank for K1–K6 when you tap it or return to the track. If you changed the encoder page separately, tap the bank again to bring it back. Older DriftOS builds may require switching to **Play** and back to **Edit**. Turn the big knob to browse one bank per detent. Press it or tap **Play** to return to the performance view and the Sound bank. Opening the panel on **Play** selects that bank too.
 
 - Drag right or up to increase a value. The first four pixels of motion determine the direction. The control stays selected if your finger crosses another field.
 - For **fine adjustment**, start a continuous drag, then move 36 pixels away from that line. While FINE is visible, the same travel makes one eighth of the change. Return to the original line for normal speed.

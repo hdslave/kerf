@@ -377,7 +377,13 @@ void checkScreen()
     std::vector<uint32_t> pixels(stride * (h + 1), guard);
     sixteen_screen_surface_t s{sizeof s, SIXTEEN_SCREEN_VERSION, pixels.data(), w, h, stride, 0, 0};
     sixteen_screen_rect_t dirty[16]{};
-    screen->on_open(p, w, h);
+    // The host's encoder page may move while the screen is closed. Each open suggests the page shown, Play's included.
+    auto open = [&](uint32_t page) {
+        panelHost.page = 5;
+        screen->on_open(p, s.width, s.height);
+        check(panelHost.page == page, "opening the screen suggests its encoder page");
+    };
+    open(0);
     auto render = [&](bool full, uint32_t capacity = 16) { return screen->render(p, &s, full, dirty, capacity); };
     auto verify = [&](uint32_t capacity, uint32_t expected) {
         auto prior = pixels;
@@ -516,7 +522,7 @@ void checkScreen()
         s.width = size.first;
         s.height = size.second;
         std::fill(pixels.begin(), pixels.end(), guard);
-        screen->on_open(p, s.width, s.height);
+        open(0);
         verify(16, 1);
         if (s.width == 710)
         {
@@ -540,7 +546,9 @@ void checkScreen()
         check(n == 0, "gesture left open on close or resize");
     check(gestures.ended[synthIndex(kCutoff)] == 6 && gestures.ended[synthIndex(kResonance)] == 6,
           "matched gestures for both pad axes");
+    panelHost.page = 5;
     legacy->on_open(p);
+    check(panelHost.page == 0, "a version 1 screen suggests its encoder page");
     sixteen_screen_surface_v1_t surface{pixels.data(), w, h, stride, 0};
     check(legacy->render(p, &surface, true) && !legacy->render(p, &surface, false) &&
           legacy->selector_push(p) && legacy->render(p, &surface, false), "legacy panel");
@@ -548,7 +556,7 @@ void checkScreen()
 
     s.width = w;
     s.height = h;
-    screen->on_open(p, w, h);
+    open(0);
     verify(16, 1);
     auto move = [&](int x, int y) { check(screen->touch(p, SIXTEEN_TOUCH_MOVE, x, y), "move control"); };
     const int dirtyBefore = panelHost.dirties;
@@ -558,7 +566,7 @@ void checkScreen()
     screen->on_close(p);
     check(ins.value(kOsc1) == 1 && ins.value(kMix1) == originalMix && panelHost.dirties == dirtyBefore,
           "interrupted tap has no side effects");
-    screen->on_open(p, w, h);
+    open(0);
     down(80, 110);
     move(48, 112);
     move(48, 160);
@@ -673,9 +681,7 @@ void checkScreen()
     for (bool touched : visited)
         check(touched, "every parameter has a touch control");
     screen->on_close(p);
-    panelHost.page = CLAP_INVALID_ID;
-    screen->on_open(p, w, h);
-    check(panelHost.page == 23, "restore encoder bank when returning to a track");
+    open(23); // the Edit bank comes back with the track
     check(screen->selector_turn(p, -3) && panelHost.page == 20, "multiple backward detents");
     check(screen->selector_turn(p, 24) && panelHost.page == 20, "multiple forward detents wrap");
     const auto cutoff = ins.value(kCutoff);
@@ -751,7 +757,7 @@ void checkScreen()
         check(n == 0, "panel gestures balance");
 
     // At full morph, Play edits the audible target instead of the hidden base.
-    screen->on_open(p, w, h);
+    open(0);
     Event fm{0, kOsc1Warp, kWarpFm}, morph{0, kOsc2Morph, 1}, target{0, kOsc2Shape, 0};
     events.queue = {fm.make(0), morph.make(0), target.make(0)};
     ins.params()->flush(p, &events.input, &gestures.out);

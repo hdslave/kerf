@@ -23,7 +23,8 @@ A monophonic subtractive synthesizer for the SP-16 (CLAP id com.hdslave.kerf).
   Kerf asks the host to match that bank on the encoders when you tap it or
   return to the track. Tap the bank again to bring the encoders back. On older
   DriftOS builds, switch to PLAY and back to EDIT to restore the mapping.
-  Press the big knob or tap PLAY to return to the performance view.
+  Press the big knob or tap PLAY to return to the performance view. Kerf then
+  asks the host for the SOUND encoders, as it does each time it opens on PLAY.
 
   Drag a value right or up to raise it. To make finer changes, start your drag
   and move off its line until FINE lights up. Travel along the original direction

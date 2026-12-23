@@ -771,8 +771,8 @@ void SynthScreen::open(int width, int height)
     }
     else
         rect_[kPad] = {0, 0, width, height};
-    if (bank_ >= 0)
-        synth_.suggestPage(banks[bank_].page); // the host rebuilds its encoders on a track switch
+    // The host's encoder page may have moved while the screen was closed, and a track switch rebuilds its encoders.
+    synth_.suggestPage(bank_ < 0 ? 0 : banks[bank_].page);
     synth_.screenRendered();
 }
 
