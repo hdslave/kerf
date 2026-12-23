@@ -1,6 +1,6 @@
 # hdslave Kerf 0.7.0 (development build)
 
-**Downloads** · [SP-16 0.6.8](https://github.com/hdslave/kerf/releases/download/v0.6.8/hdslave-Kerf-0.6.8-SP16.zip)
+**Downloads** · [Latest SP-16 release](https://github.com/hdslave/kerf/releases/latest). The file is `Kerf-<version>-SP-16.zip`. For 0.6.8 and earlier it is `hdslave-Kerf-<version>-SP16.zip`.
 
 **Current release 0.6.8** includes Umber Saw and Flare Saw Alt. The stereo stacks, filters, modulation matrix, new editor and 31 additional presets described here are in the 0.7.0 development build.
 
@@ -357,6 +357,14 @@ docker run --rm -v "$PWD":/work -w /work --user "$(id -u):$(id -g)" \
 docker run --rm -v "$PWD":/work -w /work --user "$(id -u):$(id -g)" \
   sp16-toolchain:gcc11-egl cmake --build build-unit
 sp16plugins-check --elf-only build-unit/Kerf.clap
+```
+
+The release ZIP, `build-unit/Kerf-<version>-SP-16.zip`, takes its version from `CMakeLists.txt`:
+
+```sh
+docker run --rm -v "$PWD":/work -w /work --user "$(id -u):$(id -g)" \
+  sp16-toolchain:gcc11-egl cmake --build build-unit --target sp16-zip
+sp16plugins-check --zip build-unit/Kerf-<version>-SP-16.zip
 ```
 
 `sp16plugins-check 0.2.0` reports 33 passed and 0 failed on the desktop build. The combined `--unit` check under `qemu-arm -cpu cortex-a9` reports 42 passed and 0 failed, including bit-identical audio across block sizes 1, 37, random and 1..64 against blocks of 64, and `--elf-only` reports 9 passed and 0 failed. The engine test reports the same: scalar and NEON, bit for bit, on this machine and on the emulated Cortex-A9.

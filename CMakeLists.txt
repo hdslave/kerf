@@ -4,6 +4,7 @@
 #
 #   Desktop:  cmake -S . -B build && cmake --build build
 #   The unit: cmake -S . -B build-unit -DCMAKE_TOOLCHAIN_FILE=cmake/sp16plugins-unit.cmake && cmake --build build-unit
+#   Its ZIP:  cmake --build build-unit --target sp16-zip
 cmake_minimum_required(VERSION 3.16)
 project(Kerf VERSION 0.7.0 LANGUAGES C CXX)
 
@@ -34,6 +35,17 @@ set_source_files_properties(src/engine.cpp src/engine_warp.cpp src/stereo.cpp PR
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(Kerf PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
+
+if(SP16PLUGINS_UNIT)
+  # Leave the full symbol table out of the release: clap_entry is in the dynamic one.
+  target_link_options(Kerf PRIVATE "LINKER:--strip-all")
+  # The release ZIP (SPEC 2.5), named after the file and this project's version.
+  add_custom_target(sp16-zip
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/package.sh" --name "hdslave Kerf" "$<TARGET_FILE:Kerf>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/release-docs" "${CMAKE_CURRENT_BINARY_DIR}/Kerf-${PROJECT_VERSION}-SP-16.zip"
+    VERBATIM)
+  add_dependencies(sp16-zip Kerf)
 endif()
 
 add_executable(kerf-engine-test tests/engine_test.cpp src/engine.cpp src/engine_warp.cpp)
