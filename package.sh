@@ -3,27 +3,25 @@
 #
 # Makes the release ZIP of a plug-in for the unit (SPEC 2.5):
 #
-#   ./package.sh [--name <Name>] [--data <folder>] <unit .clap> <docs folder> <out.zip>
+#   ./package.sh [--data <folder>] <unit .clap> <docs folder> <out.zip>
 #
-# The ZIP unzips at the root of the stick and holds exactly
-#   Plugins/<file>.clap        the plug-in, built with cmake/sp16plugins-unit.cmake
-#   PluginDocs/<Name>-docs/... manuals and licences from <docs folder>
-#   Plugins/<file>/...        optional runtime files supplied with --data
-# and nothing else. <Name> is the plug-in's name as users see it; without --name it is the .clap file's name. It
+# The player drags what is in the ZIP into the stick's Plugins folder. It holds exactly
+#   <file>.clap        the plug-in, built with cmake/sp16plugins-unit.cmake
+#   <file>/docs/...    manuals and licences from <docs folder>
+#   <file>/...         optional runtime files supplied with --data
+# and nothing else. There is no Plugins/ folder in it: on a Mac, replacing that folder deletes every other plug-in. It
 # refuses a .clap that is not a 32-bit ARM ELF file (a desktop build), a docs folder with a .clap in it, and two names
 # in the ZIP that differ only in ASCII case (FAT32 takes them for one). Needs python3 for the ZIP (its zipfile
 # module), which writes the same ZIP for the same files.
 set -eu
 
 usage() {
-  echo "usage: $0 [--name <Name>] [--data <folder>] <unit .clap> <docs folder> <out.zip>" >&2
+  echo "usage: $0 [--data <folder>] <unit .clap> <docs folder> <out.zip>" >&2
   exit 2
 }
-name=
 data=
 while [ $# -gt 0 ]; do
   case "$1" in
-    --name) [ $# -ge 2 ] || usage; name=$2; shift 2 ;;
     --data) [ $# -ge 2 ] && [ -n "$2" ] || usage; data=$2; shift 2 ;;
     *) break ;;
   esac
@@ -62,13 +60,13 @@ if [ "$(printf '%s' "$header" | cut -c37-40)" != "2800" ]; then
 fi
 
 file=$(basename "$clap" .clap)
-python3 - "$clap" "$docs" "$data" "$out" "$file" "${name:-$file}" <<'PY'
+python3 - "$clap" "$docs" "$data" "$out" "$file" <<'PY'
 import os
 import stat
 import sys
 import zipfile
 
-clap, docs, data, out, file, name = sys.argv[1:]
+clap, docs, data, out, file = sys.argv[1:]
 
 
 def stick_component(value):
@@ -77,15 +75,14 @@ def stick_component(value):
     )
 
 
-if not name or name.startswith(".") or not stick_component(name + "-docs"):
-    sys.exit("not a folder name the stick can hold: %r" % name)
-if not stick_component(file + ".clap"):
-    sys.exit("not a plug-in file name the stick can hold: %r" % (file + ".clap"))
-if data and (not stick_component(file) or file.lower().endswith(".clap")):
-    sys.exit("rename the plug-in file: %r cannot be the runtime data folder" % file)
+if file.startswith(".") or not stick_component(file) or file.lower().endswith(".clap"):
+    sys.exit("rename the plug-in file: the stick cannot hold a folder named %r" % file)
+# Folders of the stick itself (STICK.md 1): in the ZIP they could be dragged to the wrong place.
+if file.lower() in ("plugins", "plugindocs", "presets", "projects", "samples", "apps", "pioneer dj sampler", "toraiz"):
+    sys.exit("rename the plug-in file: %r is a folder of the stick" % file)
 if os.path.realpath(out) == os.path.realpath(clap) or (os.path.exists(out) and os.path.samefile(clap, out)):
     sys.exit("the output ZIP would overwrite the plug-in binary")
-entries = [(clap, "Plugins/%s.clap" % file)]
+entries = [(clap, "%s.clap" % file)]
 
 def add_folder(source, target):
     source = os.path.realpath(source)
@@ -113,9 +110,11 @@ def add_folder(source, target):
             rel = os.path.relpath(path, source).replace(os.sep, "/")
             entries.append((path, target + "/" + rel))
 
-add_folder(docs, "PluginDocs/%s-docs" % name)
+if data and any(n.lower() == "docs" for n in os.listdir(data)):
+    sys.exit("the runtime data folder has a docs of its own, where the ZIP puts the manuals")
+add_folder(docs, "%s/docs" % file)
 if data:
-    add_folder(data, "Plugins/%s" % file)
+    add_folder(data, file)
 
 # On FAT32, names that differ only in ASCII case are the same name (SPEC 2.5): refuse two such files or folders.
 def fold(s):

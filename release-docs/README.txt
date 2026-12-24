@@ -198,13 +198,18 @@ Factory sounds
 
 Installing
 ----------
-Unzip this file at the root of the USB stick you start your host app from with the
-boot menu. It adds
+Unzip this file on your computer. On the USB stick you start your host app from, open
+the Plugins folder (make it at the root of the stick if there is none) and drag these
+two into it:
 
-  Plugins/Kerf.clap
-  PluginDocs/hdslave Kerf-docs/   (this folder)
+  Kerf.clap
+  Kerf   (a folder: this file is in its docs folder)
 
-and nothing else. To remove the plug-in, delete those two.
+If the computer asks, replace the older copies of these two. Eject the stick before you
+pull it out.
+
+Older releases kept this file in PluginDocs/hdslave Kerf-docs on the stick. You can
+delete that folder. To remove the plug-in, delete Kerf.clap and the Kerf folder.
 
 Then put Kerf on a track, as the host's own documentation says.
 

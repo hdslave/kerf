@@ -42,7 +42,7 @@ if(SP16PLUGINS_UNIT)
   target_link_options(Kerf PRIVATE "LINKER:--strip-all")
   # The release ZIP (SPEC 2.5), named after the file and this project's version.
   add_custom_target(sp16-zip
-    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/package.sh" --name "hdslave Kerf" "$<TARGET_FILE:Kerf>"
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/package.sh" "$<TARGET_FILE:Kerf>"
             "${CMAKE_CURRENT_SOURCE_DIR}/release-docs" "${CMAKE_CURRENT_BINARY_DIR}/Kerf-${PROJECT_VERSION}-SP-16.zip"
     VERBATIM)
   add_dependencies(sp16-zip Kerf)
