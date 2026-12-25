@@ -156,7 +156,7 @@ class SynthScreen
   public:
     explicit SynthScreen(Synth& synth) : synth_(synth) {}
     void open(int width, int height);
-    void close() { endDrag(); pick_ = 0; slide_ = false; valid_ = false; }
+    void close() { endDrag(); pick_ = 0; opened_ = false; valid_ = false; }
     uint32_t paint(Canvas& c, bool full, sixteen_screen_rect_t* dirty, uint32_t maxDirty);
     bool touch(int32_t phase, int32_t x, int32_t y);
     bool selectorTurn(int32_t delta);
@@ -166,11 +166,8 @@ class SynthScreen
     static const sixteen_plugin_screen_v1_t kVersion1;
 
   private:
-    enum Panel
-    {
-        kBrand, kViews, kVoice, kVolume, kWave1, kWave2, kModes, kPad, kEnv, kMods,
-        kBanks, kCard1, kCard2, kCard3, kCard4, kCard5, kCard6, kPanels
-    };
+    // A page has up to six cells, one or more encoders wide, and a page of routes has eight.
+    enum Panel { kBrand, kVoice, kViews, kBanks, kModes, kCell1, kPanels = kCell1 + 8 };
     struct View
     {
         double v[kSynthParamCount];
@@ -183,8 +180,12 @@ class SynthScreen
     enum class Axis { Pending, Horizontal, Vertical, Pad };
     bool differs(Panel panel, const View& a, const View& b) const;
     void draw(Canvas& c, Panel panel, const View& v);
+    void shadeForPick(Canvas& c, const Rect& cell, int slot, int span) const;
+    Rect content() const;
     Rect padArea() const;
     SynthParam card(int slot) const;
+    int slotAt(int x, int y) const;
+    void place();
     void chooseBank(int bank);
     void edit(SynthParam id, double v, PluginBase::Gesture gesture);
     bool begin(int x, int y);
@@ -192,10 +193,11 @@ class SynthScreen
     void finishPick(int dest);
     void move(int x, int y);
     void endDrag(bool release = false);
+    void tap(SynthParam id);
 
     Synth& synth_;
     int width_ = 0, height_ = 0;
-    Rect rect_[kPanels];
+    Rect rect_[17]; // with room to spare: the size of this class places the voice state behind it
     View shown_{};
     bool valid_ = false, fullLayout_ = false;
     int bank_ = -1, lastBank_ = 0; // -1 is the Play view
@@ -203,7 +205,7 @@ class SynthScreen
     Axis axis_ = Axis::Pending;
     bool started_ = false, fine_ = false;
     uint8_t pick_ = 0; // one-based route, only while choosing its destination
-    bool slide_ = false;
+    bool opened_ = false; // this touch opened a page
     int lastX_ = 0, lastY_ = 0;
 };
 

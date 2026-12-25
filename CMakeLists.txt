@@ -21,12 +21,12 @@ include(cmake/sp16plugins.cmake)
 sp16plugins_add_plugin(Kerf
   src/entry.cpp
   src/plugin_base.cpp
-  src/canvas.cpp
   src/engine.cpp
   src/engine_warp.cpp
   src/synth.cpp
   src/synth_features.cpp
   src/stereo.cpp
+  src/canvas.cpp
   src/synth_screen.cpp
   src/presets.cpp)
 

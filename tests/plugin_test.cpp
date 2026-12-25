@@ -94,8 +94,8 @@ void checkState()
     auto* pages = static_cast<const clap_plugin_remote_controls_t*>(p->get_extension(p, CLAP_EXT_REMOTE_CONTROLS));
     clap_remote_controls_page_t page{};
     check(pages && pages->count(p) == kSynthBanks && pages->get(p, 4, &page) && page.param_ids[0] == 25, "Drive page");
-    const clap_id sound[] = {kOsc1, kCutoff, kOsc2, kResonance, kDetune, kLevel};
-    check(pages->get(p, 0, &page) && std::equal(sound, sound + 6, page.param_ids), "Sound knob pairs");
+    const clap_id sound[] = {kOsc1, kOsc2, kDetune, kCutoff, kResonance, kLevel};
+    check(pages->get(p, 0, &page) && std::equal(sound, sound + 6, page.param_ids), "Sound encoders");
     check(pages->get(p, 5, &page) && page.param_ids[0] == 26 && page.param_ids[1] == 27, "Dynamics page");
     check(pages->get(p, 6, &page) && page.param_ids[0] == 28 && page.param_ids[1] == 29 &&
           page.param_ids[2] == 30 && page.param_ids[3] == 31 && page.param_ids[4] == kGlide &&
@@ -362,6 +362,146 @@ struct PanelHost
     }
 };
 
+// The middles of the host's six readouts, across a 780-pixel canvas, and the pages in the order of the views.
+constexpr int encoders[] = {48, 184, 321, 458, 595, 732};
+constexpr int pages[] = {9, 12, 10, 13, 11, 8, 14, 15, 4, 5, 1, 0, 2, 7, 16, 17, 3, 6, 20, 21, 22, 23, 19, 18};
+constexpr int viewsY = 18, tabsY = 50, cellsY = 200;
+constexpr int rowY[] = {94, 149, 204, 259}; // of the routes
+
+// A panel on a sound in which every setting can show.
+struct Panel
+{
+    static constexpr int w = 780, h = 285;
+    Instance ins;
+    const clap_plugin_t* p = ins.p;
+    const sixteen_plugin_screen_t* screen =
+        static_cast<const sixteen_plugin_screen_t*>(p->get_extension(p, SIXTEEN_EXT_SCREEN));
+    std::vector<uint32_t> pixels = std::vector<uint32_t>(w * h, 0xdeadbeef);
+    sixteen_screen_surface_t surface{sizeof surface, SIXTEEN_SCREEN_VERSION, pixels.data(), w, h, w, 0, 0};
+    sixteen_screen_rect_t dirty[16]{};
+
+    Panel()
+    {
+        screen->on_open(p, w, h);
+        for (auto [id, value] : {std::pair<clap_id, double>{kOsc1Warp, 2}, {kOsc2Warp, 2}, {kUni1Count, 5},
+                                 {kUni2Count, 5}, {kOsc1Shape, 1. / 3}, {kOsc2Shape, 1. / 3}, {kOsc1Morph, .4},
+                                 {kOsc2Morph, .4}, {kFilterA, 3}, {kFilterB, 4}, {kDrive, .5}, {kMix1, .6},
+                                 {kMix2, .6}, {kSub, .6}, {kNoise, .6}, {kSubShape, 4}, {kFilterEnv, .6},
+                                 {kPitchStart, 12}, {kGlide, .5}, {kLfoPitch, .4}, {kLfoFilter, .4}})
+            set(id, value);
+        render(true);
+    }
+    ~Panel() { screen->on_close(p); }
+    uint32_t render(bool full) { return screen->render(p, &surface, full, dirty, 16); }
+    uint32_t set(clap_id id, double value)
+    {
+        const clap_output_events_t out{nullptr,
+                                       [](const clap_output_events_t*, const clap_event_header_t*) { return true; }};
+        Event e{0, id, value};
+        Events events;
+        events.queue.push_back(e.make(0));
+        ins.params()->flush(p, &events.input, &out);
+        return render(false);
+    }
+    // Play, or a page by its place in the views.
+    void show(int bank)
+    {
+        if (bank >= 0)
+            for (auto at : {std::pair{encoders[2 + bank / 6], viewsY}, {encoders[bank % 6], tabsY}})
+                for (int phase : {SIXTEEN_TOUCH_DOWN, SIXTEEN_TOUCH_UP})
+                    screen->touch(p, phase, at.first, at.second);
+        render(false);
+    }
+};
+
+// On every page a setting is drawn over its own encoder, and the host's page shows between the cells.
+void checkColumns()
+{
+    Panel c;
+    constexpr int w = Panel::w, h = Panel::h;
+    auto* remote = static_cast<const clap_plugin_remote_controls_t*>(c.p->get_extension(c.p, CLAP_EXT_REMOTE_CONTROLS));
+    for (int bank = -1; bank < 24; ++bank)
+    {
+        c.show(bank);
+        clap_remote_controls_page_t mapping{};
+        check(remote->get(c.p, bank < 0 ? 0 : pages[bank], &mapping), "column page");
+        const int top = bank < 0 ? 36 : 70;
+        bool covered[w]{};
+        for (int k = 0; k < 6; ++k)
+        {
+            const clap_id id = mapping.param_ids[k];
+            clap_param_info_t param{};
+            check(c.ins.params()->get_info(c.p, id - 1, &param), "column id");
+            const double old = c.ins.value(id);
+            c.set(id, param.min_value);
+            const auto before = c.pixels;
+            const auto count = c.set(id, param.max_value);
+            bool moved = false;
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                const auto& r = c.dirty[i];
+                if (r.x > encoders[k] || encoders[k] >= r.x + r.width || r.y < top)
+                    continue;
+                for (int x = r.x; x < r.x + r.width; ++x)
+                    covered[x] = true;
+                for (int y = r.y; y < r.y + r.height; ++y)
+                    for (int x = r.x; x < r.x + r.width; ++x)
+                        moved |= before[y * w + x] != c.pixels[y * w + x];
+            }
+            if (! moved)
+                std::fprintf(stderr, "page %d, column %d, %s\n", bank < 0 ? 0 : pages[bank], k, param.name);
+            check(moved, "a setting shows over its encoder");
+            c.set(id, old);
+        }
+        // The cells fill the width but for the gaps, and a gap stands half way between two readouts.
+        for (int x = 0; x < w; ++x)
+        {
+            bool clear = true;
+            for (int y = top; y < h; ++y)
+            {
+                const uint32_t alpha = c.pixels[y * w + x] >> 24;
+                check(covered[x] || ! alpha, "nothing is painted between the cells");
+                clear &= ! alpha;
+            }
+            bool gap = false;
+            for (int k = 0; k < 5; ++k)
+                gap |= std::abs(2 * x + 1 - encoders[k] - encoders[k + 1]) <= 8;
+            check(! clear || gap, "a gap stands between two readouts");
+        }
+        for (int y = 4; y < 27; ++y)
+            for (int x = 4; x < 109; ++x)
+                check(c.pixels[y * w + x] >> 24 == 255, "the name and its light stand on a plate");
+        for (int k = 1; k < 6; ++k)
+            check(c.pixels[(viewsY - 12) * w + encoders[k]] >> 24 == 255, "a view stands over its encoder");
+    }
+}
+
+// A change of any setting, on the page or not, repaints all that shows it.
+void checkDependencies()
+{
+    Panel c;
+    for (int bank = -1; bank < 24; ++bank)
+    {
+        c.show(bank);
+        for (clap_id id = 1; id <= kSynthParamCount; ++id)
+        {
+            clap_param_info_t param{};
+            check(c.ins.params()->get_info(c.p, id - 1, &param), "setting");
+            const double old = c.ins.value(id);
+            for (double value : {param.min_value, param.max_value})
+            {
+                c.set(id, value);
+                const auto partial = c.pixels;
+                c.render(true);
+                if (partial != c.pixels)
+                    std::fprintf(stderr, "page %d, %s\n", bank < 0 ? 0 : pages[bank], param.name);
+                check(partial == c.pixels, "a changed setting repaints all that shows it");
+            }
+            c.set(id, old);
+        }
+    }
+}
+
 // Exercise both host screen versions through the module, including host-visible edit gestures.
 void checkScreen()
 {
@@ -385,9 +525,14 @@ void checkScreen()
     };
     open(0);
     auto render = [&](bool full, uint32_t capacity = 16) { return screen->render(p, &s, full, dirty, capacity); };
+    constexpr uint32_t some = ~0u; // the few cells that show the same setting
     auto verify = [&](uint32_t capacity, uint32_t expected) {
         auto prior = pixels;
-        check(render(false, capacity) == expected, "dirty count");
+        const uint32_t count = render(false, capacity);
+        if (expected != some && count != expected)
+            std::fprintf(stderr, "%u rectangles, not %u\n", count, expected);
+        check(expected == some ? count > 0 && count <= 5 : count == expected, "dirty count");
+        expected = count;
         for (int y = 0; y <= h; ++y)
             for (int x = 0; x < stride; ++x)
             {
@@ -425,21 +570,21 @@ void checkScreen()
     block.frames_count = 64;
     block.in_events = &notes.input;
     check(p->process(p, &block) == CLAP_PROCESS_CONTINUE, "note lights the panel");
-    check(render(false) == 1 && dirty[0].width <= 90 && dirty[0].height <= 56, "voice indicator only");
+    check(render(false) == 1 && dirty[0].width <= 26 && dirty[0].height <= 36, "voice indicator only");
     p->reset(p);
     verify(16, 1);
     p->stop_processing(p);
     p->deactivate(p);
     check(screen->selector_push(p), "select oscillator 2");
-    verify(1, 1);
+    verify(1, 1); // two cells, but room for one rectangle
     check(screen->selector_turn(p, 1) && ins.value(kOsc2) == 1 && ins.value(kOsc1) == 0, "turn selected wave");
     verify(16, 1);
     auto down = [&](int x, int y) { check(screen->touch(p, SIXTEEN_TOUCH_DOWN, x, y), "panel touch"); };
     auto up = [&](int x, int y) { check(screen->touch(p, SIXTEEN_TOUCH_UP, x, y), "panel release"); };
-    down(70, 92);
-    up(70, 92);
-    check(ins.value(kOsc1) == 1, "wave tile");
-    verify(16, 2);
+    down(encoders[0], cellsY);
+    up(encoders[0], cellsY);
+    check(ins.value(kOsc1) == 1, "tap a wave");
+    verify(16, 2); // it, and the one that is no longer selected
     Event pulse{0, kPulse, .8};
     Events events;
     events.queue.push_back(pulse.make(0));
@@ -477,44 +622,54 @@ void checkScreen()
         }};
     } gestures;
     ins.params()->flush(p, &events.input, &gestures.out);
-    verify(16, 2);
-    down(456, 76);
+    verify(16, 2); // both squares
+    down(640, 55);
     check(ins.value(kMode) == 3, "notch button");
     verify(16, 2);
-    down(330, 138);
+    down(520, 138);
     verify(16, 1);
+    up(520, 138);
+    verify(16, 1); // let go
+    down(520, 138);
     check(screen->touch(p, SIXTEEN_TOUCH_MOVE, -12, 390) && ins.value(kCutoff) == 0 &&
           ins.value(kResonance) == 0, "captured pad clamps beyond canvas");
     up(1000, -100);
     check(ins.value(kCutoff) == 1 && ins.value(kResonance) == 1, "pad endpoints");
     verify(16, 1);
-    down(611, 23);
+    down(690, cellsY);
     check(ins.value(kLevel) == -12, "level down has no jump");
-    up(651, 23);
+    up(730, cellsY);
     check(ins.value(kLevel) == 1.5, "level scrub");
+    verify(16, 1);
+    down(encoders[4], viewsY); // Env opens on the amp envelope
+    check(panelHost.page == 2, "a view suggests its first page");
+    verify(16, 1);
+    Event halves[4]{{0, kAttack, .5}, {0, kDecay, .5}, {0, kSustain, .5}, {0, kRelease, .5}};
+    events.queue.clear();
+    for (auto& e : halves)
+        events.queue.push_back(e.make(0));
+    ins.params()->flush(p, &events.input, &gestures.out);
+    verify(16, 2); // and the filter envelope, which follows this one
     for (int i = 0; i < 4; ++i)
     {
-        const int x = 530 + 68 * i;
-        const double old = ins.value(kAttack + i);
-        down(x, 213);
-        up(x, 197);
-        check(std::abs(ins.value(kAttack + i) - old - .1) < 1.e-6, "ADSR drag");
+        // Anywhere over an encoder, up is more.
+        down(encoders[i] + 40 - 20 * i, 120 + 40 * i);
+        verify(16, 2);
+        up(encoders[i] + 40 - 20 * i, 104 + 40 * i);
+        check(std::abs(ins.value(kAttack + i) - .6) < 1.e-6, "envelope drag");
+        verify(16, 2);
     }
-    down(537, 255);
-    up(537, 215);
-    down(680, 255);
-    up(680, 215);
-    check(std::abs(ins.value(kFilterEnv) - .85) < 1.e-6 &&
-          std::abs(ins.value(kLfoPitch) - .58) < 1.e-6, "modulation drag");
+    const double sweep = ins.value(kFilterEnv);
+    down(encoders[4], cellsY);
+    up(encoders[4], cellsY - 16);
+    verify(16, 1);
+    check(std::abs(ins.value(kFilterEnv) - (sweep + .2)) < 1.e-6, "filter envelope drag");
     auto before = pixels;
     check(render(true, 0) == 0 && pixels == before, "defer paint without rectangle capacity");
     verify(16, 1);
-    // The graph follows the parameters. Grab the displaced sustain node, then
-    // keep control of the stage as its point moves.
-    down(704, 122);
-    up(714, 138);
-    check(std::abs(ins.value(kSustain) - .65) < 1.e-6, "envelope handle capture");
-    down(301, 165);
+    down(encoders[1], viewsY); // Play
+    verify(16, 1);
+    down(520, 140);
     screen->on_close(p);
     check(!screen->touch(p, SIXTEEN_TOUCH_MOVE, 10, 10), "close cancels drag");
     for (auto size : {std::pair{710, 250}, {380, 190}, {128, 84}, {32, 32}})
@@ -526,25 +681,25 @@ void checkScreen()
         verify(16, 1);
         if (s.width == 710)
         {
-            down(393, 25);
+            // The columns narrow with the canvas.
+            down(417, viewsY); // Filter
             verify(16, 1);
-            down(177, 111);
-            verify(16, 7);
-            down(310, 25);
+            down(168, tabsY); // Filter B
             verify(16, 1);
-            down(393, 25);
-            down(42, 111);
-            down(310, 25);
+            check(panelHost.page == 15, "a page of a narrower canvas");
+            down(542, viewsY); // Env
+            verify(16, 1);
+            down(168, viewsY); // Play
             verify(16, 1);
         }
-        down(s.width == 710 ? 305 : s.width - 20, s.height / 2);
-        verify(16, 1);
+        down(s.width == 710 ? 480 : s.width - 20, s.height / 2);
+        verify(16, 1); // the pad
     }
     screen->on_close(p);
     ins.params()->flush(p, nullptr, &gestures.out);
     for (int n : gestures.open)
         check(n == 0, "gesture left open on close or resize");
-    check(gestures.ended[synthIndex(kCutoff)] == 6 && gestures.ended[synthIndex(kResonance)] == 6,
+    check(gestures.ended[synthIndex(kCutoff)] == 7 && gestures.ended[synthIndex(kResonance)] == 7,
           "matched gestures for both pad axes");
     panelHost.page = 5;
     legacy->on_open(p);
@@ -564,15 +719,22 @@ void checkScreen()
     down(76, 112);
     move(78, 109);
     screen->on_close(p);
-    check(ins.value(kOsc1) == 1 && ins.value(kMix1) == originalMix && panelHost.dirties == dirtyBefore,
-          "interrupted tap has no side effects");
+    check(ins.value(kOsc1) == 1 && panelHost.dirties == dirtyBefore, "interrupted tap has no side effects");
     open(0);
-    down(80, 110);
-    move(48, 112);
-    move(48, 160);
-    up(64, 160);
-    check(std::abs(ins.value(kMix1) - (originalMix - .2 + .0125)) < 1.e-6 && ins.value(kOsc1) == 1,
-          "axis lock and fine mix drag do not cycle the wave");
+    down(76, 112);
+    up(76, 139); // a step takes 24 pixels, and down is less
+    check(ins.value(kOsc1) == 0, "a choice follows a drag");
+    down(76, 112);
+    up(76, 85);
+    check(ins.value(kOsc1) == 1, "a choice follows a drag back");
+    down(encoders[2], viewsY); // Osc 1
+    down(encoders[3], 110);
+    move(encoders[3] - 32, 112);
+    render(false);
+    move(encoders[3] - 32, 160);
+    verify(16, 1); // says that it is fine now
+    up(encoders[3] - 16, 160);
+    check(std::abs(ins.value(kMix1) - (originalMix - .2 + .0125)) < 1.e-6, "axis lock and fine mix drag");
     check(panelHost.dirties > dirtyBefore, "screen edit marks state dirty");
     State saved;
     saved.save(p);
@@ -580,38 +742,38 @@ void checkScreen()
     saved.load(recalled.p);
     check(recalled.value(kMix1) == ins.value(kMix1), "touch edit survives project recall");
 
-    down(310, 157);
-    up(490, 90);
-    down(235, 255);
-    move(262, 255); // already at maximum
-    up(246, 255);
+    down(encoders[1], viewsY);
+    down(520, 150);
+    up(775, 60);
+    down(encoders[3], viewsY);
+    down(encoders[3], tabsY); // Dynamics has the cutoff alone
+    down(encoders[2], cellsY);
+    move(encoders[2] + 27, cellsY); // already at maximum
+    up(encoders[2] + 11, cellsY);
     check(std::abs(ins.value(kCutoff) - .9) < 1.e-6 && ins.value(kResonance) == 1,
           "single-axis cutoff reverses from the limit without dead travel");
-    down(422, 255);
-    up(406, 255);
-    check(std::abs(ins.value(kResonance) - .9) < 1.e-6 && std::abs(ins.value(kCutoff) - .9) < 1.e-6,
-          "single-axis resonance leaves cutoff alone");
+    down(encoders[1], viewsY);
     ins.params()->flush(p, nullptr, &gestures.out);
 
     // Delay a flush longer than the reporting queue. The final values and both ENDs still arrive.
-    const int priorEnds = gestures.ended[synthIndex(kCutoff)];
-    down(310, 159);
+    const int priorEnds[] = {gestures.ended[synthIndex(kCutoff)], gestures.ended[synthIndex(kResonance)]};
+    down(520, 150);
     for (int i = 0; i < 350; ++i)
-        move(220 + i % 220, 120 + i % 96);
-    up(465, 126);
+        move(410 + i % 220, 110 + i % 96);
+    up(640, 126);
     gestures.room = 256;
     ins.params()->flush(p, nullptr, &gestures.out);
     check(gestures.room == 250, "one begin, final value and end per axis");
     for (auto id : {kCutoff, kResonance})
-        check(gestures.ended[synthIndex(id)] == priorEnds + 1 &&
+        check(gestures.ended[synthIndex(id)] == priorEnds[id == kResonance] + 1 &&
               gestures.last[synthIndex(id)] == ins.value(id), "delayed XY flush");
 
     // Refuse every event boundary in turn, including the middle of a tap.
     const int previous = gestures.values;
-    down(314, 161);
-    up(386, 178);
-    down(70, 92);
-    up(70, 92);
+    down(510, 150);
+    up(582, 178);
+    down(encoders[0], cellsY);
+    up(encoders[0], cellsY);
     const int flushes = panelHost.flushes;
     for (int i = 0; i < 9; ++i)
     {
@@ -631,97 +793,170 @@ void checkScreen()
     const int beforeRestore = gestures.values;
     for (int room : {0, 1})
     {
-        down(310, 159);
+        down(520, 150);
         if (! room)
-            up(465, 126);
+            up(640, 126);
         gestures.room = room;
         ins.params()->flush(p, nullptr, &gestures.out);
         saved.load(p);
         gestures.room = 10000;
         ins.params()->flush(p, nullptr, &gestures.out);
         check(gestures.values == beforeRestore && ins.value(kCutoff) == savedCutoff, "ignore superseded touches");
-        check(! screen->touch(p, SIXTEEN_TOUCH_UP, 461, 142), "restore cancels capture");
+        check(! screen->touch(p, SIXTEEN_TOUCH_UP, 636, 142), "restore cancels capture");
         for (int n : gestures.open)
             check(! n, "restore closes reported gestures");
     }
 
     auto* remote = static_cast<const clap_plugin_remote_controls_t*>(p->get_extension(p, CLAP_EXT_REMOTE_CONTROLS));
     check(remote && remote->count(p) == kSynthBanks, "encoder banks");
-    down(462, 25);
-    verify(16, 1);
     bool visited[kSynthParamCount]{};
     for (uint32_t bank = 0; bank < remote->count(p); ++bank)
     {
         clap_remote_controls_page_t mapping{};
-        const int order[] = {0, 9, 10, 11, 1, 8, 12, 13, 14, 15, 4, 5, 6, 2, 7, 3, 16, 17, 18, 19, 20, 21, 22, 23};
-        check(remote->get(p, order[bank], &mapping), "remote page");
+        check(remote->get(p, pages[bank], &mapping), "remote page");
         if (bank % 6 == 0)
-            down(95 + 192 * (bank / 6), 75);
-        down(65 + 130 * (bank % 6), 111);
+        {
+            down(encoders[2 + bank / 6], viewsY);
+            check(panelHost.page == mapping.page_id, "a view opens on its first page");
+        }
+        down(encoders[bank % 6], tabsY);
         check(panelHost.page == mapping.page_id, "touch suggests matching bank");
-        verify(16, bank == 0 ? 0 : 7);
+        // A page has cells of its own. The routes stay, and light the two of the page.
+        const bool routes = pages[bank] >= 20;
+        verify(16, pages[bank] > 20 ? 5 : 1);
         for (uint32_t k = 0; k < 6; ++k)
         {
             const clap_id id = mapping.param_ids[k];
             clap_param_info_t param{};
-            check(id > 0 && id <= kSynthParamCount && ins.params()->get_info(p, id - 1, &param), "card id");
+            check(id > 0 && id <= kSynthParamCount && ins.params()->get_info(p, id - 1, &param), "column id");
+            double all[kSynthParamCount];
+            for (uint32_t i = 0; i < kSynthParamCount; ++i)
+                all[i] = ins.value(i + 1);
             const double old = ins.value(id);
-            // Touch directly above the physical knob, in its own row.
-            const int x = 65 + 130 * k, y = k % 2 ? 243 : 167;
+            const int x = encoders[k], y = routes ? rowY[pages[bank] - 20] : cellsY + 5 * k;
             down(x, y);
             up(x + (old == param.max_value ? -32 : 32), y);
-            check(ins.value(id) != old, "card updates the mapped control");
+            check(ins.value(id) != old, "a finger over an encoder turns it");
+            for (uint32_t i = 0; i < kSynthParamCount; ++i)
+            {
+                const clap_id other = i + 1;
+                const bool pad = (id == kCutoff && other == kResonance) || (id == kResonance && other == kCutoff) ||
+                                 (id == kBCutoff && other == kBRes) || (id == kBRes && other == kBCutoff);
+                check(other == id || pad || all[i] == ins.value(other), "and no other");
+            }
             visited[id - 1] = true;
             ins.params()->flush(p, nullptr, &gestures.out);
-            const bool warpTrace = (bank == 1 || bank == 2) && k != 4 && k != 3;
-            const bool subTrace = id == kSubWidth && ins.value(kSubShape) == kSubPulse;
-            verify(16, id == kLevel || warpTrace || subTrace ? 2 : 1);
+            verify(16, some);
         }
     }
     for (bool touched : visited)
         check(touched, "every parameter has a touch control");
     screen->on_close(p);
-    open(23); // the Edit bank comes back with the track
-    check(screen->selector_turn(p, -3) && panelHost.page == 20, "multiple backward detents");
+    open(18); // the page comes back with the track
+    check(screen->selector_turn(p, -5) && panelHost.page == 20, "multiple backward detents");
     check(screen->selector_turn(p, 24) && panelHost.page == 20, "multiple forward detents wrap");
+    auto page = [&](int view, int tab) {
+        down(encoders[1 + view], viewsY);
+        down(encoders[tab], tabsY);
+        check(render(true) == 1, "open a page");
+    };
+    auto apply = [&](clap_id id, double value) {
+        Event e{0, id, value};
+        events.queue = {e.make(0)};
+        ins.params()->flush(p, &events.input, &gestures.out);
+    };
+    page(2, 1); // Filter B
+    apply(kFilterB, 6);
+    verify(16, some);
+    const double aCutoff = ins.value(kCutoff), aResonance = ins.value(kResonance);
+    down(390, 180);
+    verify(16, some);
+    up(900, 60);
+    check(ins.value(kBCutoff) == 1 && ins.value(kBRes) == 1 && ins.value(kCutoff) == aCutoff &&
+          ins.value(kResonance) == aResonance, "the pad edits the filter of its page");
+    verify(16, some);
+    apply(kFilterEnv, 0);
+    verify(16, 0); // not on this page
+    page(3, 2); // Env 2
+    for (int i = 0; i < 6; ++i)
+        apply(kEnv2Delay + i, .5);
+    verify(16, 1);
+    for (int i = 0; i < 6; ++i)
+    {
+        down(encoders[i], cellsY);
+        verify(16, 1);
+        up(encoders[i], cellsY - 16);
+        check(std::abs(ins.value(kEnv2Delay + i) - .6) < 1.e-6, "a stage over every encoder");
+        verify(16, 1);
+    }
+    page(3, 1); // a linked filter envelope follows the amp envelope
+    apply(kFilterDecay, 0);
+    apply(kAttack, .2);
+    render(false);
+    apply(kAttack, .8);
+    verify(16, 1);
+    page(4, 0);
+    const double depth = ins.value(kRoute6Depth);
+    down(encoders[5], rowY[2]);
+    verify(16, 1);
+    up(encoders[5] + 16, rowY[2]);
+    check(std::abs(ins.value(kRoute6Depth) - (depth + .2)) < 1.e-6 && panelHost.page == 20, "drag a route's depth");
+    verify(16, some);
+    down(encoders[5], rowY[2]);
+    up(encoders[5], rowY[2]);
+    check(panelHost.page == 22, "tap a route to open its page");
+    verify(16, 5);
+    check(screen->selector_turn(p, -2) && panelHost.page == 20, "back to the first routes");
+    verify(16, 5);
+    ins.params()->flush(p, nullptr, &gestures.out);
     const auto cutoff = ins.value(kCutoff);
     const auto width = ins.value(kUni2Width);
     for (int route = 0; route < 8; ++route)
     {
-        const int x = route % 2 ? 444 : 336, y = route % 2 ? 243 : 167;
+        // A target is a button on every page of the routes.
+        const int x = encoders[1 + route % 2 * 3], y = rowY[route / 2];
         const auto dest = kRoute1Dest + 3 * route;
-        if (route && route % 2 == 0)
-            down(325 + (route / 2) * 130, 111);
         down(x, y);
         up(x, y);
         check(panelHost.page == 0, "pick opens Sound");
         verify(16, 1);
-        down(65, 190); // wave type is not a route target
+        down(encoders[0], cellsY); // wave type is not a route target
         check(panelHost.page == 0, "unsupported control leaves picker active");
         if (route % 2)
         {
-            down(288, 75);
-            down(195, 111);
-            move(456, 243);
-            up(456, 243);
+            down(encoders[2], viewsY);
+            down(encoders[3], tabsY);
+            move(encoders[3] + 2, cellsY);
+            up(encoders[3] + 2, cellsY);
             check(ins.value(dest) == dstWidth2 && ins.value(kUni2Width) == width, "slide to width target");
         }
         else
         {
-            down(195, 243);
+            down(encoders[3], cellsY);
             check(ins.value(dest) == dstCut && ins.value(kCutoff) == cutoff, "tap cutoff without editing it");
         }
         check(panelHost.page == 20u + route / 2, "return to matching route");
         verify(16, 1);
         ins.params()->flush(p, nullptr, &gestures.out);
     }
-    down(336, 167);
-    up(336, 167);
-    down(299, 27);
+    down(encoders[1], rowY[3]);
+    up(encoders[1], rowY[3]);
+    check(panelHost.page == 0, "pick again");
+    down(encoders[0], viewsY);
     check(panelHost.page == 23 && ins.value(kRoute7Dest) == dstCut, "cancel preserves route");
+    verify(16, 1);
+    down(encoders[1], rowY[3]);
+    up(encoders[1], rowY[3]);
+    down(encoders[1], viewsY);
+    verify(16, 1);
+    down(encoders[3], cellsY); // Play has ended the picking: this turns the cutoff
+    up(encoders[3], cellsY);
+    check(ins.value(kRoute7Dest) == dstCut && panelHost.page == 0 && ins.value(kCutoff) != cutoff, "Play cancels too");
+    down(encoders[5], viewsY);
+    check(panelHost.page == 23, "a view comes back on its last page");
     check(screen->selector_turn(p, -3) && panelHost.page == 20, "back to matrix start");
-    check(screen->selector_turn(p, INT32_MIN) && panelHost.page == 6, "large backward turn");
-    check(screen->selector_turn(p, -7) && panelHost.page == 8, "return to tune");
+    check(screen->selector_turn(p, INT32_MIN) && panelHost.page == 1, "large backward turn");
+    check(screen->selector_turn(p, -5) && panelHost.page == 8, "return to tune");
     verify(16, 1);
     const int redraws = panelHost.redraws;
     Event interval{0, kOsc2Interval, -11};
@@ -729,14 +964,14 @@ void checkScreen()
     ins.params()->flush(p, &events.input, &gestures.out);
     check(panelHost.redraws > redraws, "automation on next-note controls requests a panel update");
     verify(16, 1);
-    down(120, 143);
-    move(110, 143);
-    check(screen->selector_turn(p, 19) && panelHost.page == 0, "bank wrap ends captured drag");
-    check(!screen->touch(p, SIXTEEN_TOUCH_UP, 110, 143), "no edit after bank switch");
+    down(encoders[0], cellsY);
+    move(encoders[0] - 10, cellsY);
+    check(screen->selector_turn(p, 30) && panelHost.page == 0, "bank wrap ends captured drag");
+    check(!screen->touch(p, SIXTEEN_TOUCH_UP, 38, cellsY), "no edit after bank switch");
     verify(1, 1);
-    down(120, 143);
+    down(encoders[0], cellsY);
     const double wave = ins.value(kOsc1);
-    up(121, 143);
+    up(encoders[0] + 1, cellsY);
     check(ins.value(kOsc1) == (int(wave) + 1) % 3, "tap a stepped choice");
     check(screen->selector_push(p) && panelHost.page == 0, "back to Play");
     verify(16, 1);
@@ -763,13 +998,24 @@ void checkScreen()
     ins.params()->flush(p, &events.input, &gestures.out);
     verify(16, 1);
     const auto base = ins.value(kOsc2);
-    down(40, 230);
-    up(40, 230);
+    down(encoders[1], cellsY);
+    up(encoders[1], cellsY);
     check(ins.value(kOsc2Shape) == 1. / 3. && ins.value(kOsc2) == base, "Play cycles the full-morph target");
     verify(16, 2);
     check(screen->selector_turn(p, 2) && ins.value(kOsc2Shape) == 1 && ins.value(kOsc2) == base,
           "selector skips two target anchors");
     verify(16, 2);
+    // With a filter engine on, the mode buttons give way to shortcuts to its two pages.
+    Event ladder{0, kFilterA, 3};
+    events.queue = {ladder.make(0)};
+    ins.params()->flush(p, &events.input, &gestures.out);
+    verify(16, 2);
+    down(430, 55);
+    check(panelHost.page == 14, "filter A shortcut");
+    verify(16, 1);
+    down(encoders[1], viewsY);
+    down(620, 55);
+    check(panelHost.page == 15, "filter B shortcut");
     screen->on_close(p);
 
     // A silent callback must stay awake to finish a rejected edit, even
@@ -1507,6 +1753,8 @@ int main(int argc, char** argv)
     check(factory != nullptr, "factory");
     checkFactory(entry);
     checkState();
+    checkColumns();
+    checkDependencies();
     checkScreen();
     checkControlSpans();
     checkArticulation();

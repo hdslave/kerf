@@ -584,11 +584,10 @@ constexpr ParamInfo kSynthParams[kSynthParamCount] = {
     {kRoute8Depth, "8 Depth", -1, 1, 0, kAuto, bipolarText, bipolarFromText},
 };
 
-// Each consecutive pair of encoders owns one column. Odd-numbered
-// encoders control the upper row, even-numbered encoders the lower row.
-// Keep the CLAP parameter IDs and the page IDs independent of this order.
+// The six encoders of a page, from left to right. The panel stands over them in the same order, so settings that share
+// a picture are neighbours. Keep the CLAP parameter IDs and the page IDs independent of this order.
 const RemotePage kSynthPages[] = {
-    {"Sound", {kOsc1, kCutoff, kOsc2, kResonance, kDetune, kLevel, kNone, kNone}},
+    {"Sound", {kOsc1, kOsc2, kDetune, kCutoff, kResonance, kLevel, kNone, kNone}},
     {"Mix", {kMix1, kMix2, kSub, kNoise, kDrive, kMode, kNone, kNone}},
     {"Amp Env", {kAttack, kDecay, kSustain, kRelease, kFilterEnv, kKeyTrack, kNone, kNone}},
     {"LFO", {kLfoRate, kLfoSync, kLfoPitch, kLfoFilter, kGlide, kPulse, kNone, kNone}},
@@ -608,10 +607,10 @@ const RemotePage kSynthPages[] = {
     {"Env 3", {kEnv3Delay, kEnv3Attack, kEnv3Hold, kEnv3Decay, kEnv3Sustain, kEnv3Release, kNone, kNone}},
     {"LFO 2-4", {kLfo2Shape, kLfo2Rate, kLfo3Shape, kLfo3Rate, kLfo4Shape, kLfo4Rate, kNone, kNone}},
     {"Macros", {kMacro1, kMacro2, kMacro3, kMacro4, kWheel, kModScale, kNone, kNone}},
-    {"Routes 1 + 2", {kRoute1Source, kRoute2Source, kRoute1Dest, kRoute2Dest, kRoute1Depth, kRoute2Depth, kNone, kNone}},
-    {"Routes 3 + 4", {kRoute3Source, kRoute4Source, kRoute3Dest, kRoute4Dest, kRoute3Depth, kRoute4Depth, kNone, kNone}},
-    {"Routes 5 + 6", {kRoute5Source, kRoute6Source, kRoute5Dest, kRoute6Dest, kRoute5Depth, kRoute6Depth, kNone, kNone}},
-    {"Routes 7 + 8", {kRoute7Source, kRoute8Source, kRoute7Dest, kRoute8Dest, kRoute7Depth, kRoute8Depth, kNone, kNone}},
+    {"Routes 1 + 2", {kRoute1Source, kRoute1Dest, kRoute1Depth, kRoute2Source, kRoute2Dest, kRoute2Depth, kNone, kNone}},
+    {"Routes 3 + 4", {kRoute3Source, kRoute3Dest, kRoute3Depth, kRoute4Source, kRoute4Dest, kRoute4Depth, kNone, kNone}},
+    {"Routes 5 + 6", {kRoute5Source, kRoute5Dest, kRoute5Depth, kRoute6Source, kRoute6Dest, kRoute6Depth, kNone, kNone}},
+    {"Routes 7 + 8", {kRoute7Source, kRoute7Dest, kRoute7Depth, kRoute8Source, kRoute8Dest, kRoute8Depth, kNone, kNone}},
 };
 static_assert(sizeof kSynthPages / sizeof *kSynthPages == kSynthBanks);
 

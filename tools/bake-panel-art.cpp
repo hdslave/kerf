@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Optional maintainer tool. Generate the Kerf wordmark, ribbon and dial artwork.
+// Optional maintainer tool. Generate the Kerf wordmark and the liquid surface whose contours the cells show.
 // c++ -std=c++17 -O2 tools/bake-panel-art.cpp $(pkg-config --cflags --libs cairo-svg) -o bake-art
-// ./bake-art [native.png [large.png [logo.svg]]] >src/panel_art.h
+// ./bake-art [large.png [logo.svg]] >src/panel_art.h
 #include <cairo.h>
 #include <cairo-svg.h>
 #include <algorithm>
@@ -9,222 +9,171 @@
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
+#include <utility>
+#include <vector>
 
 namespace
 {
-constexpr int width = 348, height = 56, scale = 4;
-constexpr double pi = 3.141592653589793;
-struct Point { double x, y; };
+constexpr int logoW = 148, logoH = 46; // the drawing
+// The panel's copy: what is left of it without the margins, smaller.
+constexpr int panelW = 82, panelH = 18;
+constexpr double panelScale = .744, panelX = 9.6, panelY = 11;
 
-// The engraved line below the logotype is drawn on the panel's pixel grid.
-// Each letter is a single continuous tool path except for its cross stroke.
-void caption(cairo_t* c)
+struct Rgb
 {
-    cairo_save(c);
-    cairo_translate(c, 64.5, 41.5);
-    cairo_set_line_width(c, 1.);
-    cairo_set_line_cap(c, CAIRO_LINE_CAP_SQUARE);
-    cairo_set_line_join(c, CAIRO_LINE_JOIN_ROUND);
-    cairo_set_source_rgb(c, .64, .81, .85);
-    auto line = [&](std::initializer_list<Point> points) {
-        cairo_new_sub_path(c);
-        for (auto p : points)
-            cairo_line_to(c, p.x, p.y);
+    double r = 0, g = 0, b = 0;
+    Rgb operator+(Rgb o) const { return {r + o.r, g + o.g, b + o.b}; }
+    Rgb operator*(double k) const { return {r * k, g * k, b * k}; }
+};
+Rgb hex(unsigned v) { return {(v >> 16) / 255., (v >> 8 & 255) / 255., (v & 255) / 255.}; }
+Rgb mix(Rgb a, Rgb b, double t) { return a * (1 - t) + b * t; }
+double smooth(double a, double b, double x)
+{
+    x = std::clamp((x - a) / (b - a), 0., 1.);
+    return x * x * (3 - 2 * x);
+}
+
+// Wide plain capitals in one weight. The slit between the stem and the arms of the K is the cut the synth is named after.
+void wordmark(cairo_t* c)
+{
+    constexpr double top = 12.5, height = 21, low = top + height, middle = top + height / 2, bar = 4.4;
+    double x = 11;
+    auto box = [&](double a, double b, double w, double h) { cairo_rectangle(c, x + a, b, w, h); cairo_fill(c); };
+    auto shape = [&](std::initializer_list<std::pair<double, double>> points) {
+        for (auto& p : points)
+            cairo_line_to(c, x + p.first, p.second);
+        cairo_close_path(c);
+        cairo_fill(c);
     };
-    for (char ch : "MONO SYNTHESIZER")
-    {
-        switch (ch)
-        {
-        case 'M': line({{0,6},{0,0},{2.5,4},{5,0},{5,6}}); break;
-        case 'O':
-            cairo_new_sub_path(c);
-            cairo_arc(c, 2, 2, 2, pi, 1.5 * pi);
-            cairo_arc(c, 3, 2, 2, 1.5 * pi, 2 * pi);
-            cairo_arc(c, 3, 4, 2, 0, .5 * pi);
-            cairo_arc(c, 2, 4, 2, .5 * pi, pi);
-            cairo_close_path(c);
-            break;
-        case 'N': line({{0,6},{0,0},{5,6},{5,0}}); break;
-        case 'S':
-            line({{4.5,0},{1.5,0}});
-            cairo_curve_to(c, -.5, 0, -.5, 3, 1.5, 3);
-            cairo_line_to(c, 3.5, 3);
-            cairo_curve_to(c, 5.5, 3, 5.5, 6, 3.5, 6);
-            cairo_line_to(c, .5, 6);
-            break;
-        case 'Y': line({{0,0},{2.5,3},{5,0}}); line({{2.5,3},{2.5,6}}); break;
-        case 'T': line({{0,0},{4,0}}); line({{2,0},{2,6}}); break;
-        case 'H': line({{0,0},{0,6}}); line({{0,3},{5,3}}); line({{5,0},{5,6}}); break;
-        case 'E': line({{4,0},{0,0},{0,6},{4,6}}); line({{0,3},{3,3}}); break;
-        case 'I': line({{2,0},{2,6}}); break;
-        case 'Z': line({{0,0},{5,0},{0,6},{5,6}}); break;
-        case 'R':
-            line({{0,6},{0,0},{3.5,0}});
-            cairo_curve_to(c, 5.5, 0, 5.5, 3, 3.5, 3);
-            line({{0,3},{3.5,3}}); line({{2,3},{5,6}});
-            break;
-        }
-        cairo_stroke(c);
-        cairo_translate(c, 10, 0);
-    }
-    cairo_restore(c);
+    // K
+    box(0, top, bar, height);
+    shape({{17, top}, {23.2, top}, {12.7, middle}, {23.2, low}, {17, low}, {6.5, middle}});
+    // E
+    x += 31;
+    box(0, top, bar, height);
+    box(0, top, 19.5, bar);
+    box(0, middle - bar / 2, 17.5, bar);
+    box(0, low - bar, 19.5, bar);
+    // R
+    x += 27.5;
+    box(0, top, bar, height);
+    constexpr double bowl = 13.2, outer = 6.6, inner = outer - bar, quarter = 1.5707963267948966;
+    cairo_set_fill_rule(c, CAIRO_FILL_RULE_EVEN_ODD);
+    cairo_move_to(c, x, top);
+    cairo_arc(c, x + 21 - outer, top + outer, outer, -quarter, quarter);
+    cairo_line_to(c, x, top + bowl);
+    cairo_close_path(c);
+    cairo_move_to(c, x + bar, top + bar);
+    cairo_arc(c, x + 21 - outer, top + outer, inner, -quarter, quarter);
+    cairo_line_to(c, x + bar, top + bowl - bar);
+    cairo_close_path(c);
+    cairo_fill(c);
+    cairo_set_fill_rule(c, CAIRO_FILL_RULE_WINDING);
+    shape({{9.4, top + bowl - 1}, {15.2, top + bowl - 1}, {22.4, low}, {16.6, low}});
+    // F
+    x += 30;
+    box(0, top, bar, height);
+    box(0, top, 19, bar);
+    box(0, middle - bar / 2 + .6, 16.5, bar);
 }
 
-
-void polygon(cairo_t* ctx, uint32_t rgb, std::initializer_list<Point> points)
+// Coverage of the wordmark, `scale` samples a pixel.
+std::vector<uint8_t> mask(int scale)
 {
-    cairo_set_source_rgb(ctx, (rgb >> 16) / 255., (rgb >> 8 & 255) / 255., (rgb & 255) / 255.);
-    for (auto p : points)
-        cairo_line_to(ctx, p.x, p.y);
-    cairo_close_path(ctx);
-    cairo_fill_preserve(ctx);
-    cairo_set_line_width(ctx, .26);
-    cairo_stroke(ctx);
-}
-
-void logo(cairo_t* c)
-{
-    // The spine folds inwards, with a triangular cut between the two arms.
-    polygon(c, 0x48ffcf, {{10,15},{30,3},{51,14},{31,25}});
-    polygon(c, 0xbaffed, {{10,15},{30,3},{32,12}});
-    polygon(c, 0x04b69d, {{10,15},{32,12},{31,25}});
-    polygon(c, 0x0c796f, {{10,17},{29,27},{29,52},{10,41}});
-    polygon(c, 0x32e1af, {{10,17},{29,27},{10,41}});
-    polygon(c, 0x85ffe3, {{10,17},{20,22},{10,41}});
-    polygon(c, 0xffbc68, {{32,27},{52,16},{52,24},{32,38}});
-    polygon(c, 0xff713c, {{32,27},{52,24},{32,38}});
-    polygon(c, 0xffdb93, {{32,41},{41,35},{52,41},{32,52}});
-    polygon(c, 0xff903f, {{32,41},{52,41},{32,52}});
-
-    // Custom stencil. Keep the diagonals on the same pitch as the mark.
-    constexpr unsigned white = 0xf5fafc;
-    polygon(c, white, {{64,9},{71,9},{71,35},{64,35}});
-    polygon(c, white, {{71,22},{87,9},{98,9},{82,22},{98,35},{87,35}});
-    polygon(c, 0xb9d0d4, {{71,22},{82,22},{87,35}});
-    polygon(c, white, {{102,9},{135,9},{130,15},{109,15},{109,29},{135,29},{130,35},{102,35}});
-    polygon(c, white, {{112,19},{131,19},{126,25},{112,25}});
-    polygon(c, white, {{140,35},{140,9},{170,9},{176,15},{176,21},{170,27},{177,35},
-                       {167,35},{152,21},{168,21},{168,15},{147,15},{147,35}});
-    polygon(c, 0xbbd2d8, {{152,21},{168,21},{170,27}});
-    polygon(c, white, {{183,35},{183,9},{217,9},{212,15},{190,15},{190,35}});
-    polygon(c, white, {{193,19},{212,19},{207,25},{193,25}});
-    caption(c);
-}
-
-// A folded signal ribbon sits behind the header. A narrow canvas crops
-// just the tail of the ribbon, leaving the full wordmark intact.
-void ribbon(cairo_t* c)
-{
-    polygon(c, 0x11242b, {{219,46},{231,18},{263,34},{283,-4},{329,30},{348,6},{340,52}});
-    polygon(c, 0x1a4c50, {{214,33},{247,23},{233,45}});
-    polygon(c, 0x196067, {{225,9},{247,23},{232,29}});
-    polygon(c, 0x0e3238, {{225,9},{237,14},{247,23}});
-    polygon(c, 0x0c7977, {{233,45},{247,23},{258,57}});
-    polygon(c, 0x0e434d, {{225,54},{233,45},{258,57}});
-    polygon(c, 0x12b29a, {{247,23},{276,34},{258,57}});
-    polygon(c, 0x5bfbd7, {{247,23},{268,11},{276,34}});
-    polygon(c, 0xc1fcef, {{247,23},{263,7},{268,11}});
-    polygon(c, 0x2adab6, {{263,7},{285,-3},{268,11}});
-    polygon(c, 0x0d7876, {{268,11},{285,-3},{276,34}});
-    polygon(c, 0x17434e, {{285,-3},{298,16},{276,34}});
-    polygon(c, 0x196874, {{276,34},{283,55},{258,57}});
-    polygon(c, 0x0d3941, {{276,34},{304,42},{283,55}});
-    polygon(c, 0xffc680, {{276,34},{298,16},{291,38}});
-    polygon(c, 0xf47a42, {{291,38},{298,16},{304,42}});
-    polygon(c, 0xf9aa54, {{298,16},{310,2},{320,27}});
-    polygon(c, 0xce532f, {{298,16},{320,27},{304,42}});
-    polygon(c, 0x7d3d30, {{304,42},{320,27},{330,51}});
-    polygon(c, 0x432930, {{304,42},{330,51},{319,56}});
-    polygon(c, 0x9b4933, {{310,2},{337,13},{320,27}});
-    polygon(c, 0x422828, {{337,13},{344,38},{320,27}});
-    polygon(c, 0x281f25, {{320,27},{344,38},{330,51}});
-    polygon(c, 0x4f3332, {{337,13},{346,3},{343,22}});
-    polygon(c, 0x1f565b, {{235,6},{250,4},{242,14}});
-    polygon(c, 0x129187, {{217,22},{222,18},{224,25}});
-}
-
-// Twelve machined bevels. Bake the lighting once, draw only the indicator
-// and the scale when an encoder moves.
-void cap(cairo_t* c)
-{
-    constexpr unsigned bevel[] = {0xaebdc1,0x68757c,0x424e57,0x273039,0x212b32,0x3a444c,
-                                  0x627079,0x45535a,0x34434c,0x64727e,0xa5b8c0,0xd9e7eb};
-    constexpr unsigned face[] = {0x43515c,0x3b4953,0x35414b,0x293641,0x202a32,0x1c242c,
-                                 0x222c34,0x28343c,0x303b44,0x43515c,0x51616c,0x4d5d68};
-    for (int i = 0; i < 12; ++i)
-    {
-        auto p = [](int k, double r) {
-            const double theta = (k - 3.5) * pi / 6;
-            return Point{21 + r * std::cos(theta), 21 + r * std::sin(theta)};
-        };
-        polygon(c, bevel[i], {p(i,20),p(i+1,20),p(i+1,16),p(i,16)});
-        polygon(c, face[i], {p(i,16),p(i+1,16),{20,17}});
-    }
-}
-
-template<int H, int W> bool render(uint32_t (&image)[H][W], void (*draw)(cairo_t*), const char* png = nullptr)
-{
-    auto* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, W * scale, H * scale);
-    auto* c = cairo_create(surface);
+    const int w = logoW * scale, h = logoH * scale;
+    auto* s = cairo_image_surface_create(CAIRO_FORMAT_A8, w, h);
+    auto* c = cairo_create(s);
     cairo_scale(c, scale, scale);
-    cairo_set_source_rgb(c, 8./255, 12./255, 16./255);
-    cairo_paint(c);
-    draw(c);
-    cairo_surface_flush(surface);
-    const bool ok = cairo_status(c) == CAIRO_STATUS_SUCCESS &&
-                    (!png || cairo_surface_write_to_png(surface, png) == CAIRO_STATUS_SUCCESS);
+    wordmark(c);
+    cairo_surface_flush(s);
+    std::vector<uint8_t> out(w * h);
+    for (int y = 0; y < h; ++y)
+        std::copy_n(cairo_image_surface_get_data(s) + y * cairo_image_surface_get_stride(s), w, &out[y * w]);
     cairo_destroy(c);
-    if (ok)
-    {
-        auto* src = reinterpret_cast<uint32_t*>(cairo_image_surface_get_data(surface));
-        for (int y = 0; y < H; ++y)
-            for (int x = 0; x < W; ++x)
-            {
-                unsigned r = 0, g = 0, b = 0;
-                for (int j = 0; j < scale; ++j)
-                    for (int i = 0; i < scale; ++i)
-                    {
-                        const auto p = src[(y * scale + j) * W * scale + x * scale + i];
-                        r += (p >> 16) & 255;
-                        g += (p >> 8) & 255;
-                        b += p & 255;
-                    }
-                constexpr int samples = scale * scale;
-                image[y][x] = 0xff000000 | (r / samples << 16) | (g / samples << 8) | (b / samples);
-            }
-    }
-    cairo_surface_destroy(surface);
-    return ok;
+    cairo_surface_destroy(s);
+    return out;
 }
 
-template<int H, int W> void emit(const char* name, const uint32_t (&image)[H][W])
+// The letters fall from white to silver.
+Rgb silver(double y) { return mix(hex(0xffffff), hex(0xaeb7c6), smooth(12., 34., y)); }
+
+struct Pixel { Rgb c; double a; };
+
+// One pixel of the drawing averaged over a square of `size`, from `m` with `scale` samples a unit.
+Pixel sample(const std::vector<uint8_t>& m, int scale, double x, double y, double size)
 {
-    std::printf("constexpr uint16_t %s[%d][%d] = {\n", name, H, W);
-    for (auto& row : image)
-    {
-        std::puts("    {");
-        int i = 0;
-        for (auto p : row)
+    constexpr int step = 8;
+    double cover = 0;
+    for (int j = 0; j < step; ++j)
+        for (int i = 0; i < step; ++i)
         {
-            const unsigned rgb = ((p >> 8) & 0xf800) | ((p >> 5) & 0x7e0) | ((p >> 3) & 31);
-            std::printf("%s%u,%s", i % 17 ? "" : "        ", rgb, i % 17 == 16 ? "\n" : "");
-            ++i;
+            const int a = int((x + (i + .5) / step * size) * scale), b = int((y + (j + .5) / step * size) * scale);
+            if (a >= 0 && a < logoW * scale && b >= 0 && b < logoH * scale)
+                cover += m[b * logoW * scale + a] / 255.;
         }
-        std::puts("\n    },");
-    }
+    return {silver(y + size / 2), cover / (step * step)};
+}
+
+// The height of a liquid surface, one sample every 8 pixels. The cells show it as contour lines.
+constexpr int liquidW = 100, liquidH = 38;
+double liquid(double x, double y)
+{
+    const double u = x / 100., v = y / 100.;
+    const double a = u + .55 * std::sin(1.7 * v + .9 * u) + .25 * std::sin(2.9 * u - 1.1 * v);
+    const double b = v + .50 * std::sin(1.3 * u + .4) + .22 * std::cos(2.3 * a);
+    return 2.1 * std::sin(1.15 * a + .7) + 1.9 * std::cos(1.45 * b - .5 * a) + .8 * std::sin(2.2 * a + 1.7 * b);
+}
+
+unsigned rgb565(uint32_t p) { return ((p >> 8) & 0xf800) | ((p >> 5) & 0x7e0) | ((p >> 3) & 31); }
+
+template<class F> void table(const char* type, const char* name, const char* dims, int count, int wrap, F value)
+{
+    std::printf("constexpr %s %s%s = {\n", type, name, dims);
+    for (int i = 0; i < count; ++i)
+        std::printf("%s%d,%s", i % wrap ? "" : "    ", int(value(i)), i % wrap == wrap - 1 || i == count - 1 ? "\n" : "");
     std::puts("};");
 }
 } // namespace
 
 int main(int argc, char** argv)
 {
-    if (argc > 3)
+    if (argc > 1)
     {
-        auto* svg = cairo_svg_surface_create(argv[3], 231, height);
-        auto* ctx = cairo_create(svg);
-        logo(ctx);
-        const auto status = cairo_status(ctx);
-        cairo_destroy(ctx);
+        constexpr int out = 8, scale = out * 8;
+        const auto m = mask(scale);
+        std::vector<Pixel> big;
+        for (int i = 0; i < logoW * out * logoH * out; ++i)
+            big.push_back(sample(m, scale, i % (logoW * out) / double(out), i / (logoW * out) / double(out), 1. / out));
+        auto* s = cairo_image_surface_create(CAIRO_FORMAT_RGB24, logoW * out, logoH * out);
+        auto* px = reinterpret_cast<uint32_t*>(cairo_image_surface_get_data(s));
+        for (int i = 0; i < logoW * out * logoH * out; ++i)
+        {
+            const Rgb v = big[i].c * big[i].a + hex(0x0b0d12) * (1 - big[i].a);
+            auto q = [](double c) { return unsigned(std::clamp(c, 0., 1.) * 255 + .5); };
+            px[i] = q(v.r) << 16 | q(v.g) << 8 | q(v.b);
+        }
+        cairo_surface_mark_dirty(s);
+        const auto status = cairo_surface_write_to_png(s, argv[1]);
+        cairo_surface_destroy(s);
+        if (status != CAIRO_STATUS_SUCCESS)
+            return 1;
+    }
+    if (argc > 2)
+    {
+        auto* svg = cairo_svg_surface_create(argv[2], logoW, logoH);
+        auto* c = cairo_create(svg);
+        auto* fill = cairo_pattern_create_linear(0, 12, 0, 34);
+        const struct { double at; unsigned c; } stops[] = {{0, 0xffffff}, {1, 0xaeb7c6}};
+        for (auto& s : stops)
+        {
+            const Rgb v = hex(s.c);
+            cairo_pattern_add_color_stop_rgb(fill, s.at, v.r, v.g, v.b);
+        }
+        cairo_set_source(c, fill);
+        wordmark(c);
+        const auto status = cairo_status(c);
+        cairo_pattern_destroy(fill);
+        cairo_destroy(c);
         cairo_surface_finish(svg);
         const auto written = cairo_surface_status(svg);
         cairo_surface_destroy(svg);
@@ -232,21 +181,26 @@ int main(int argc, char** argv)
             return 1;
     }
 
-    uint32_t native[height][width], knob[42][42];
-    if (!render(native, [](cairo_t* c) { logo(c); ribbon(c); }, argc > 2 ? argv[2] : nullptr) ||
-        !render(knob, cap))
-        return 1;
-    if (argc > 1)
-    {
-        auto* preview = cairo_image_surface_create_for_data(reinterpret_cast<unsigned char*>(native),
-                                                          CAIRO_FORMAT_ARGB32, width, height, width * 4);
-        if (cairo_surface_write_to_png(preview, argv[1]) != CAIRO_STATUS_SUCCESS)
-            return 1;
-        cairo_surface_destroy(preview);
-    }
-    std::puts("// SPDX-License-Identifier: MIT\n// Generated by tools/bake-panel-art.cpp. RGB565.\n"
-              "#pragma once\n#include <cstdint>\nnamespace kerf\n{");
-    emit("masthead", native);
-    emit("dialCap", knob);
-    std::puts("} // namespace kerf");
+    constexpr int scale = 16;
+    const auto m = mask(scale);
+    std::vector<Pixel> image;
+    for (int i = 0; i < panelW * panelH; ++i)
+        image.push_back(sample(m, scale, panelX + i % panelW / panelScale, panelY + i / panelW / panelScale, 1 / panelScale));
+    auto q = [](double c) { return unsigned(std::clamp(c, 0., 1.) * 255 + .5); };
+    std::puts("// SPDX-License-Identifier: MIT\n// Generated by tools/bake-panel-art.cpp. Colours are RGB565 unless noted.\n"
+              "#pragma once\n#include <cstdint>\nnamespace kerf::panel_art\n{");
+    std::printf("constexpr int logoWidth = %d, logoHeight = %d;\n", panelW, panelH);
+    std::printf("constexpr int liquidWidth = %d, liquidHeight = %d; // 8 pixels a cell, 1/4096 of a contour\n", liquidW, liquidH);
+    table("uint16_t", "logo", "[logoHeight * logoWidth]", panelW * panelH, 20, [&](int i) {
+        const auto& c = image[i].c;
+        return rgb565(q(c.r) << 16 | q(c.g) << 8 | q(c.b));
+    });
+    table("uint8_t", "logoCover", "[logoHeight * logoWidth / 2]", panelW * panelH / 2, 30, [&](int i) {
+        auto a = [&](int n) { return unsigned(std::clamp(image[n].a, 0., 1.) * 15 + .5); };
+        return a(2 * i) | a(2 * i + 1) << 4;
+    });
+    table("int16_t", "liquid", "[liquidHeight * liquidWidth]", liquidW * liquidH, 20, [&](int i) {
+        return std::lround(liquid(i % liquidW * 8., i / liquidW * 8.) * 4096 * .9);
+    });
+    std::puts("} // namespace kerf::panel_art");
 }
