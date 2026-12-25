@@ -62,7 +62,9 @@ class Canvas
     enum Face { Small, Label };
     // Coordinates start at the cap line.
     int text(int x, int y, const char* s, Face face, uint32_t argb);
-    static int textWidth(const char* s, Face face);
+    // Where the first letter begins and the last one ends, from the `x` of the text.
+    struct Ink { int from, to; };
+    static Ink ink(const char* s, Face face);
 
   private:
     uint32_t* at(int x, int y) { return px_ + y * stride_ + x; }

@@ -174,10 +174,11 @@ void gather(Slice& out, int x, int n, int y)
     for (; i + 8 <= std::min(cells, room); i += 8)
     {
         const auto n0 = vld1q_s16(near + i), n1 = vld1q_s16(near + i + 1), f0 = vld1q_s16(far + i), f1 = vld1q_s16(far + i + 1);
-        const auto h = vmlaq_n_s16(vmulq_n_s16(n0, int16_t(8 - ly)), f0, int16_t(ly));
+        const auto h = vmlaq_n_u16(vmulq_n_u16(vreinterpretq_u16_s16(n0), uint16_t(8 - ly)), vreinterpretq_u16_s16(f0),
+                                   uint16_t(ly)); // the height wraps, which only unsigned numbers may
         const auto a = vshrq_n_s16(vmlaq_n_s16(vmulq_n_s16(vsubq_s16(n1, n0), int16_t(8 - ly)), vsubq_s16(f1, f0), int16_t(ly)), 2);
         const auto s = vmaxq_s16(vmaxq_s16(vabsq_s16(a), vshlq_n_s16(vabdq_s16(f0, n0), 1)), vdupq_n_s16(256));
-        vst1q_s16(out.height + i, vsubq_s16(vshlq_n_s16(h, 1), vdupq_n_s16(INT16_MIN)));
+        vst1q_s16(out.height + i, vreinterpretq_s16_u16(vsubq_u16(vshlq_n_u16(h, 1), vdupq_n_u16(0x8000))));
         vst1q_s16(out.across + i, a);
         vst1q_s16(out.half + i, vaddq_s16(vshrq_n_s16(s, 1), vdupq_n_s16(2048)));
         vst1q_s16(slope + i, s);
@@ -201,7 +202,7 @@ void shade(uint32_t* out, const Slice& in, int n, int y, uint32_t tint, int cont
     const uint8_t* threshold = bayer[y & 3];
 #if KERF_NEON_PANEL
     alignas(8) constexpr uint16_t ramps[] = {0, 1, 2, 3, 4, 5, 6, 7};
-    const auto steps = vreinterpretq_s16_u16(vld1q_u16(ramps));
+    const auto steps = vld1q_u16(ramps);
     uint8_t d[8];
     for (int i = 0; i < 8; ++i)
         d[i] = threshold[i & 3];
@@ -212,7 +213,8 @@ void shade(uint32_t* out, const Slice& in, int n, int y, uint32_t tint, int cont
     pixel.val[3] = vdup_n_u8(255);
     for (int cell = 0; cell < n >> 3; ++cell)
     {
-        const auto h = vmlaq_s16(vld1q_dup_s16(in.height + cell), steps, vld1q_dup_s16(in.across + cell));
+        const auto h = vreinterpretq_s16_u16(vmlaq_u16(vreinterpretq_u16_s16(vld1q_dup_s16(in.height + cell)), steps,
+                                                       vreinterpretq_u16_s16(vld1q_dup_s16(in.across + cell))));
         const auto covered = vqmovun_s16(vqdmulhq_s16(vqsubq_s16(vld1q_dup_s16(in.half + cell), vqabsq_s16(h)),
                                                       vld1q_dup_s16(in.scale + cell)));
         const auto line = vshrn_n_u16(vmull_u8(covered, ink), 8);
@@ -268,7 +270,7 @@ void Canvas::cell(const Rect& r, int radius, uint32_t top, uint32_t bottom, int 
                 const int from = std::max(a.x, left), to = std::min(end, left + stretch), n = (to - left + 7) & ~7;
                 gather(slice, left, n, y);
                 shade(ground, slice, n, y, color, contours);
-                std::memcpy(row + from, ground + from - left, (to - from) * sizeof *ground);
+                std::memcpy(row + from, ground + (from - left), (to - from) * sizeof *ground);
             }
         else if (top == bottom)
             std::fill_n(row + a.x, a.w, top); // just the colour that the host's boxes have
@@ -492,13 +494,22 @@ void Canvas::image(int x, int y, const uint16_t* rgb, const uint8_t* cover, int 
     }
 }
 
-int Canvas::textWidth(const char* s, Face face)
+Canvas::Ink Canvas::ink(const char* s, Face face)
 {
-    int width = 0;
-    for (; *s; ++s)
+    Ink ink{0, 0};
+    bool any = false;
+    for (int x = 0; *s; ++s)
         if (const unsigned ch = static_cast<unsigned char>(*s); ch <= 'z')
-            width += panel_font::glyphs[face][ch].advance;
-    return width;
+        {
+            const auto& g = panel_font::glyphs[face][ch];
+            if (g.w)
+            {
+                ink = {any ? ink.from : x + g.x, x + g.x + g.w};
+                any = true;
+            }
+            x += g.advance;
+        }
+    return ink;
 }
 
 int Canvas::text(int x, int y, const char* s, Face face, uint32_t c)

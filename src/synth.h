@@ -161,6 +161,7 @@ class SynthScreen
     bool touch(int32_t phase, int32_t x, int32_t y);
     bool selectorTurn(int32_t delta);
     bool selectorPush();
+    bool showsFilterB() const { return filterB_; }
 
     static const sixteen_plugin_screen_t kVersion2;
     static const sixteen_plugin_screen_v1_t kVersion1;
@@ -174,7 +175,7 @@ class SynthScreen
         uint32_t voices;
         SynthParam selected, drag;
         int bank;
-        bool fine, pad;
+        bool fine, pad, filterB;
         double get(SynthParam id) const { return v[synthIndex(id)]; }
     };
     enum class Axis { Pending, Horizontal, Vertical, Pad };
@@ -182,8 +183,11 @@ class SynthScreen
     void draw(Canvas& c, Panel panel, const View& v);
     void shadeForPick(Canvas& c, const Rect& cell, int slot, int span) const;
     Rect content() const;
-    Rect padArea() const;
+    Rect padArea(int slot) const;
+    int padOf(SynthParam across) const;
     SynthParam card(int slot) const;
+    bool twoFilters() const;
+    void showFilter(bool second);
     int slotAt(int x, int y) const;
     void place();
     void chooseBank(int bank);
@@ -194,18 +198,23 @@ class SynthScreen
     void move(int x, int y);
     void endDrag(bool release = false);
     void tap(SynthParam id);
+    bool taps(SynthParam id) const;
+    int handle(bool horizontal) const;
 
     Synth& synth_;
     int width_ = 0, height_ = 0;
-    Rect rect_[17]; // with room to spare: the size of this class places the voice state behind it
+    Rect rect_[16]; // with room to spare: the size of this class places the voice state behind it
+    double grip_ = 0; // the value under a finger that holds a handle, also past either end
+    [[maybe_unused]] double spare_ = 0;
     View shown_{};
     bool valid_ = false, fullLayout_ = false;
+    bool filterB_ = false; // which filter stands in the windows of the pages that show either one
     int bank_ = -1, lastBank_ = 0; // -1 is the Play view
     SynthParam selected_ = kOsc1, drag_{};
     Axis axis_ = Axis::Pending;
     bool started_ = false, fine_ = false;
     uint8_t pick_ = 0; // one-based route, only while choosing its destination
-    bool opened_ = false; // this touch opened a page
+    bool opened_ = false; // this touch opened a page, or brought the encoders to a route
     int lastX_ = 0, lastY_ = 0;
 };
 
@@ -216,6 +225,7 @@ class Synth final : public PluginBase
     uint32_t voiceMask() const { return voiceMask_.load(std::memory_order_relaxed); }
     SynthScreen& screen() { return screen_; }
     bool loadPreset(const char* key);
+    clap_id encoder(uint32_t page, uint32_t slot) const override;
 
     static constexpr uint32_t kVoiceCount = kVoices;
 

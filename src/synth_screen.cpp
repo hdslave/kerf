@@ -18,7 +18,7 @@ namespace kerf
 namespace
 {
 constexpr uint32_t kInk = 0xfff1f5f7, kSoft = 0xffa9b8c2, kFaint = 0xff6b7a84, kRail = 0xff303a40, kGrid = 0xff20292e,
-                   kLime = 0xffc5ec5c, kSilver = 0xffa9b7d0, kNight = 0xff11160a, kGlint = 0xffffffff,
+                   kLime = 0xffc5ec5c, kSilver = 0xffa9b7d0, kNight = 0xff11160a, kGlint = 0xffffffff, kGhost = 0xff4a565e,
                    kEdge = 0xff343e45, kKeyEdge = 0xff3c474e, kKey = 0xff1c2226,
                    kPage = 0xff080b0d;
 constexpr auto small = Canvas::Small, label = Canvas::Label;
@@ -57,8 +57,11 @@ enum Kind : uint8_t
     Slices, Base, Target, Warped, Drift, Level, SubWave, Colour,
     Pad, Cutoff, Type, Drive, Fm, Routing,
     Stages, Sweep, Lfo, Depth, Phase, Glide, Pulse, Slope, Notes, Rise, Blend, Pure,
-    Voices, Places, Starts, Pan, Fader, Route
+    Voices, Places, Starts, Pan, Fader, Route,
+    Fall, Spread
 };
+// Where one finger sets two things: the first setting across, and the second one up. A Pad is the filter's window.
+constexpr bool isPad(Kind kind) { return kind == Pad || kind == Fall || kind == Spread; }
 constexpr Kind layouts[kSynthBanks][columns] = {
     {Slices, Slices, Drift, Pad, More, Fader},      // Sound
     {Level, Level, Level, Level, Drive, Type},    // Mix
@@ -67,13 +70,13 @@ constexpr Kind layouts[kSynthBanks][columns] = {
     {Drive, More, Pad, More, Level, Fader},       // Drive
     {Fader, Slope, Cutoff, Sweep, Drive, Fader},  // Dynamics
     {Sweep, More, Phase, Notes, Glide, Rise},     // Trigger
-    {Sweep, More, Pad, More, Phase, Blend},       // Filter env
+    {Fall, More, Pad, More, Phase, Blend},        // Filter env
     {Fader, Fader, Level, Level, Drift, Pure},    // Tuning
     {Base, Target, Slices, Level, Warped, More},   // Osc 1
     {Base, Target, Slices, Level, Warped, More},   // Osc 2
     {SubWave, More, Fader, Level, Colour, Level}, // Sub + Noise
-    {Voices, More, More, Places, Starts, Pan},    // Unison 1
-    {Voices, More, More, Places, Starts, Pan},    // Unison 2
+    {Voices, Spread, More, Places, Starts, Pan},  // Unison 1
+    {Voices, Spread, More, Places, Starts, Pan},  // Unison 2
     {Type, Drive, Pad, More, Fm, Fader},          // Filter A
     {Type, Drive, Pad, More, Routing, Fader},     // Filter B
     {Stages, More, More, More, More, More},       // Env 2
@@ -95,9 +98,7 @@ int spanOf(int page, int slot)
     return n;
 }
 
-// The host's readouts under the screen: the middle of each, and the lines between them. They stand 136.9 pixels of a
-// 780-pixel canvas apart, spread towards the outer encoders of the unit.
-int encoderX(int width, int slot) { return (width * (760 + 2190 * slot) + 6240) / 12480; }
+// The lines between the host's readouts under the screen, which stand 136.9 pixels of a 780-pixel canvas apart.
 int columnEdge(int width, int slot)
 {
     return slot <= 0 ? 0 : slot >= columns ? width : (width * (2190 * slot - 335) + 6240) / 12480;
@@ -115,18 +116,27 @@ Rect over(int width, int slot, int span, int y, int h)
     const int right = slot + span < columns ? columnEdge(width, slot + span) - gutter / 2 : width;
     return {left, y, right - left, h};
 }
-
-// The settings behind the filter's window on a page.
-struct FilterIds { SynthParam type, cutoff, resonance; };
-constexpr FilterIds filterOf(int page)
+// The middle of a column's cell. The inner ones have their readout there. The outer cells end with the canvas, 8 or 9
+// pixels nearer the middle of the screen, and what they show keeps to the cell.
+int columnMiddle(int width, int slot)
 {
-    return page == 15 ? FilterIds{kFilterB, kBCutoff, kBRes} : FilterIds{kFilterA, kCutoff, kResonance};
+    const Rect r = over(width, slot, 1, 0, 0);
+    return r.x + r.w / 2;
 }
 
+// The filters have a page each. The windows of the other pages show either one.
+constexpr bool isFilterPage(int page) { return page == 14 || page == 15; }
+
+// Where the cursor of a pad may stand, and where it does for settings of 0 to 1.
 Rect cursorRange(Rect g)
 {
     const int inset = std::min(g.w, g.h) >= 24 ? 10 : 0;
     return {g.x + inset, g.y + inset, g.w - 2 * inset, g.h - 2 * inset};
+}
+struct Point { int x, y; };
+Point cursorAt(const Rect& range, float across, float up)
+{
+    return {range.x + int(across * (range.w - 1) + .5f), range.y + int((1.f - up) * (range.h - 1) + .5f)};
 }
 
 uint32_t shade(uint32_t a, uint32_t b, unsigned t) // t of 256 towards b
@@ -135,9 +145,16 @@ uint32_t shade(uint32_t a, uint32_t b, unsigned t) // t of 256 towards b
     return 0xff000000 | mix(0xff00ff) | mix(0x00ff00);
 }
 
-void center(Canvas& c, int x, int y, const char* s, Canvas::Face f, uint32_t color)
+// The letters themselves stand in the middle, whatever room the first and the last one keep beside them.
+void center(Canvas& c, float x, int y, const char* s, Canvas::Face f, uint32_t color)
 {
-    c.text(x - Canvas::textWidth(s, f) / 2, y, s, f, color);
+    const auto ink = Canvas::ink(s, f);
+    c.text(int(x - .5f * (ink.from + ink.to) + .5f), y, s, f, color);
+}
+void center(Canvas& c, int x, int y, const char* s, Canvas::Face f, uint32_t color) { center(c, x + .5f, y, s, f, color); }
+void center(Canvas& c, const Rect& r, int y, const char* s, Canvas::Face f, uint32_t color)
+{
+    center(c, r.x + .5f * r.w, y, s, f, color);
 }
 
 // A cell, or a key of the host's kind.
@@ -146,21 +163,24 @@ void ground(Canvas& c, Rect r, uint32_t edge = kEdge)
     c.cell(r, radius, 0xff12171a, 0xff0a0d0f, 13);
     c.rim(r, radius, edge);
 }
-void key(Canvas& c, Rect r, int x, const char* text, bool lit)
+void key(Canvas& c, Rect r, const char* text, bool lit)
 {
     c.cell(r, radius, lit ? 0xffd3f27c : kKey, lit ? 0xffb9e04c : kKey);
     c.rim(r, radius, lit ? kLime : kKeyEdge);
-    center(c, x, r.y + (r.h - 11) / 2, text, label, lit ? kNight : kInk);
+    center(c, r, r.y + (r.h - 11) / 2, text, label, lit ? kNight : kInk);
 }
 
 // A voice sounds.
 void lamp(Canvas& c, float x, float y, bool lit)
 {
-    c.dot(x + .5f, y + .5f, 7.5f, kKey);
+    c.dot(x, y, 7.5f, kKey);
     if (lit)
-        c.dot(x + .5f, y + .5f, 6.f, kLime, 70);
-    c.dot(x + .5f, y + .5f, 3.2f, lit ? kLime : 0xff414c53);
+        c.dot(x, y, 6.f, kLime, 70);
+    c.dot(x, y, 3.2f, lit ? kLime : 0xff414c53);
 }
+
+// The column that a finger turns.
+void underFinger(Canvas& c, const Rect& cell, int x, uint32_t ink) { c.fill({x - 20, cell.y + cell.h - 4, 41, 2}, ink); }
 
 // The part of a bar for one of `count` choices.
 Rect segment(Rect bar, int i, int count)
@@ -171,14 +191,9 @@ Rect segment(Rect bar, int i, int count)
 Rect modeBar(Rect r) { return {r.x + 5, r.y + 5, r.w - 10, r.h - 8}; }
 
 // Over the filter's window: the four answers of the classic filter, or the two filters once either has a type.
-bool twoFilters(const double* values, bool second)
-{
-    return second || values[synthIndex(kFilterA)] || values[synthIndex(kFilterB)];
-}
-void modes(Canvas& c, Rect r, const ParamInfo* params, const double* values, bool second)
+void modes(Canvas& c, Rect r, const ParamInfo* params, const double* values, bool two, bool second)
 {
     const Rect bar = modeBar(r);
-    const bool two = twoFilters(values, second);
     const int count = two ? 2 : 4, lit = two ? second : int(values[synthIndex(kMode)]);
     c.round(bar, radius, 0xff0a0e10, 0xff0a0e10);
     for (int i = 0; i < count; ++i)
@@ -195,7 +210,7 @@ void modes(Canvas& c, Rect r, const ParamInfo* params, const double* values, boo
         }
         if (i == lit)
             c.round(tab.inset(2), 3, 0xffd3f27c, 0xffb9e04c);
-        center(c, tab.x + tab.w / 2, tab.y + (tab.h - 11) / 2, two ? text : names[i], label, i == lit ? kNight : kSoft);
+        center(c, tab, tab.y + (tab.h - 11) / 2, two ? text : names[i], label, i == lit ? kNight : kSoft);
     }
 }
 
@@ -288,17 +303,21 @@ struct Contour
     int from[kMostStages], to[kMostStages], x[kMostStages + 1], y[kMostStages + 1]; // the last ones are where it all ends
 };
 
+// The room of a stage in its column, and the height of the envelope in its cell.
+constexpr int stageInset = 9, stageFoot = 18;
+constexpr int contourHeight(int cell) { return cell - 42; }
+
 Contour nodes(int width, Rect r, int slot, const double* stage, int count)
 {
-    const int floor = r.y + r.h - 18, height = r.h - 42, sustain = floor - int(height * stage[count - 2]);
+    const int floor = r.y + r.h - stageFoot, height = contourHeight(r.h), sustain = floor - int(height * stage[count - 2]);
     const bool waits = count == 6;
     Contour p{};
     for (int i = 0; i < count; ++i)
     {
-        const int from = columnEdge(width, slot + i) + 9, to = columnEdge(width, slot + i + 1) - 9;
+        const int from = columnEdge(width, slot + i) + stageInset, to = columnEdge(width, slot + i + 1) - stageInset;
         const int role = waits ? i : i ? i + 2 : 1; // delay, attack, hold, decay, sustain, release
         p.from[i] = from;
-        p.x[i] = role == 4 ? encoderX(width, slot + i) : from + int((to - from) * stage[i] + .5);
+        p.x[i] = role == 4 ? columnMiddle(width, slot + i) : from + int((to - from) * stage[i] + .5);
         p.to[i] = role == 4 ? to : p.x[i];
         p.y[i] = role == 0 || role == 5 ? floor : role < 3 ? floor - height : sustain;
     }
@@ -399,7 +418,7 @@ uint32_t inkOf(SynthParam id)
     {
     case kOsc2: case kOsc2Shape: case kOsc2Morph: case kMix2: case kOsc2Warp: case kOsc2Interval: case kUni2Count:
     case kUni2Width: case kUni2Phase: case kUni2Pan: case kOsc2Phase: case kAttack: case kEnv2Delay: case kEnv3Delay:
-    case kPitchStart: case kFilterEnv: case kFilterDecay:
+    case kPitchStart: case kFilterEnv: case kFilterDecay: case kUni2Detune:
         return kSilver;
     default:
         return kLime;
@@ -413,6 +432,23 @@ void limits(const Cell& p, Rect g, float reach)
         p.c.fill({g.x, int(p.middle() + side), g.w, 1}, shade(kRail, p.ink, 110));
 }
 void silent(const Cell& p, Rect g) { p.c.stroke(float(g.x), p.middle(), float(g.x + g.w), p.middle(), 1.f, kFaint); }
+
+// A pulse, as the mean over each column, so that its edges move by less than one.
+float pulseMean(float t, float step, float width)
+{
+    auto high = [&](float at) { const float whole = std::floor(at); return whole * width + std::min(at - whole, width); };
+    return 2.f * (high(t + step) - high(t)) / step - 1.f;
+}
+
+// What a setting would do if another one did not hold it back.
+template <class F>
+void ghost(const Cell& p, Rect g, float reach, F f)
+{
+    float points[kMaxTrace];
+    for (int i = 0; i < g.w; ++i)
+        points[i] = p.middle() - reach * f(i / float(g.w));
+    p.c.curve(g.x, points, g.w, .8f, kGhost);
+}
 
 // A source at its level.
 void level(const Cell& p, SynthParam id)
@@ -465,12 +501,17 @@ void warped(const Cell& p, bool second)
     };
     run(points);
     axis(p, g);
-    if (pair[second].mode)
-    {
-        pair[second].mode = kWarpOff;
-        run(plain);
-        p.c.curve(g.x, plain, g.w, 1.f, kRail);
-    }
+    // Behind it, the plain wave. While the warp does nothing, what its type or its amount would lead to.
+    WarpOsc& w = pair[second];
+    const bool works = w.mode && w.amount > 0.f;
+    if (works)
+        w.mode = kWarpOff;
+    else if (w.mode)
+        w.amount = .5f;
+    else
+        w.mode = kWarpSync;
+    run(plain);
+    p.c.curve(g.x, plain, g.w, works ? 1.f : .8f, works ? kRail : kGhost);
     lit(p, g, points, p.ink);
 }
 
@@ -500,20 +541,33 @@ void colour(const Cell& p, int kind)
     }
 }
 
-// The filter's window. The cursor stands over the encoders' settings, cutoff across and resonance up.
-void filterWindow(const Cell& p, Rect g, const FilterIds& f, bool held)
+// A drop of clear glass marks the setting of a pad.
+void drop(Canvas& c, Rect g, Point at, bool held)
+{
+    c.fill({g.x + 1, at.y, g.w - 2, 1}, kGlint, held ? 96 : 46);
+    c.fill({at.x, g.y + 1, 1, g.h - 2}, kGlint, held ? 96 : 46);
+    const float cx = at.x + .5f, cy = at.y + .5f, size = held ? 13.f : 11.f;
+    c.dot(cx, cy + 1.5f, size + 2.f, 0xff000000, 90);
+    c.dot(cx, cy, size, kGlint, held ? 120 : 76);
+    c.dot(cx, cy, size - 1.6f, 0xff1a2030, 110);
+    c.dot(cx, cy, 3.f, kGlint);
+}
+
+// The filter's window, with the cutoff across and the resonance up.
+void filterWindow(const Cell& p, Rect g, bool second, bool held)
 {
     Canvas& c = p.c;
     const Rect range = cursorRange(g);
     // Octave marks. The cursor's range runs ten octaves from 20 Hz.
     for (int i = 1; i < 10; ++i)
         c.fill({range.x + i * range.w / 10, g.y + 1, 1, g.h - 2}, kGrid);
-    const float cut = p.get(f.cutoff), res = p.get(f.resonance);
-    const int x = range.x + int(cut * (range.w - 1) + .5f), y = range.y + int((1.f - res) * (range.h - 1) + .5f);
-    const int type = int(p.get(f.type)), mode = f.type == kFilterB ? type - 1 : type ? 3 + type : int(p.get(kMode));
+    const float res = p.get(second ? kBRes : kResonance);
+    const Point at = cursorAt(range, p.get(second ? kBCutoff : kCutoff), res);
+    const int type = int(p.get(second ? kFilterB : kFilterA));
+    const int mode = second ? type - 1 : type ? 3 + type : int(p.get(kMode));
     const int left = g.x + 2, n = std::min(g.w - 4, kMaxTrace);
     float points[kMaxTrace];
-    respond(points, n, mode, float(x - left), 10.f / g.w, res, g.y + g.h - 8.f, g.h - 22.f);
+    respond(points, n, mode, float(at.x - left), 10.f / g.w, res, g.y + g.h - 8.f, g.h - 22.f);
     // Echoes of the front curve behind it, as on the oscillators.
     int16_t horizon[kMaxTrace];
     float echo[kMaxTrace];
@@ -529,14 +583,7 @@ void filterWindow(const Cell& p, Rect g, const FilterIds& f, bool held)
     }
     c.under(left, points, n, g.y + 4, g.y + g.h, kLime, 0xff6f8048, 84);
     glow(c, left, points, n, kLime);
-    // A drop of clear glass marks the setting.
-    c.fill({g.x + 1, y, g.w - 2, 1}, kGlint, held ? 96 : 46);
-    c.fill({x, g.y + 1, 1, g.h - 2}, kGlint, held ? 96 : 46);
-    const float cx = x + .5f, cy = y + .5f, size = held ? 13.f : 11.f;
-    c.dot(cx, cy + 1.5f, size + 2.f, 0xff000000, 90);
-    c.dot(cx, cy, size, kGlint, held ? 120 : 76);
-    c.dot(cx, cy, size - 1.6f, 0xff1a2030, 110);
-    c.dot(cx, cy, 3.f, kGlint);
+    drop(c, g, at, held);
 }
 
 // The answer of a filter in a cell of one column.
@@ -559,7 +606,7 @@ void bend(const Cell& p, SynthParam id)
     const Rect g = p.graph();
     const float amount = p.get(id), reach = std::min(62.f, g.h * .5f - 4.f);
     const bool own = id == kDrive, smooth = p.get(kDriveCurve) != 0.f;
-    auto through = [&](float in) {
+    auto through = [&](float in, float amount) {
         if (!own)
         {
             const float x = std::clamp(in * (1.f + 8.f * amount), -3.f, 3.f), square = x * x;
@@ -575,8 +622,16 @@ void bend(const Cell& p, SynthParam id)
     p.c.stroke(middle - half, p.middle() + reach, middle + half, p.middle() - reach, .8f, kRail);
     float points[kMaxTrace];
     const int n = int(2 * half), left = int(middle - half);
-    for (int i = 0; i < n; ++i)
-        points[i] = p.middle() - reach * through(2.f * i / n - 1.f);
+    auto run = [&](float at) {
+        for (int i = 0; i < n; ++i)
+            points[i] = p.middle() - reach * through(2.f * i / n - 1.f, at);
+    };
+    if (own && amount == 0.f) // the two curves differ once there is some
+    {
+        run(.6f);
+        p.c.curve(left, points, n, .8f, kGhost);
+    }
+    run(amount);
     glow(p.c, left, points, n, p.ink);
 }
 
@@ -683,11 +738,34 @@ void sweep(const Cell& p, bool pitch)
     const float amount = pitch ? p.get(kPitchStart) / 36.f : p.get(kFilterEnv);
     const float time = p.get(pitch ? kPitchDecay : kFilterDecay);
     const bool linked = !pitch && time == 0.f; // it follows the amp envelope
-    axis(p, g);
-    plot(p, g, g.h * .5f - 6.f, amount ? p.ink : kFaint, [&](float t) {
+    const float reach = g.h * .5f - 6.f;
+    auto shape = [&](float t) {
         const float rest = std::max(0.f, 1.f - t / (.12f + .8f * time));
-        return amount * (linked ? envelopeAt(p, t) : rest * rest);
-    });
+        return linked ? envelopeAt(p, t) : rest * rest;
+    };
+    axis(p, g);
+    if (std::abs(amount) < .15f) // too little to see the time
+        ghost(p, g, (amount < 0.f ? -.6f : .6f) * reach, shape);
+    plot(p, g, reach, amount ? p.ink : kFaint, [&](float t) { return amount * shape(t); });
+}
+
+// The filter's envelope as a pad: how long it falls across, and up or down where it starts from. It meets the axis
+// under the cursor.
+void fall(const Cell& p, Rect g, bool held)
+{
+    const Rect range = cursorRange(g);
+    const float amount = p.get(kFilterEnv), time = p.get(kFilterDecay), reach = (range.h - 1) * .5f;
+    const Point at = cursorAt(range, time, .5f + .5f * amount);
+    const float end = std::max(1, at.x - range.x) / float(range.w);
+    auto shape = [&](float t) {
+        const float rest = std::max(0.f, 1.f - t / end);
+        return time == 0.f ? envelopeAt(p, t) : rest * rest; // without a time it follows the amp envelope
+    };
+    axis(p, {g.x + 1, range.y, g.w - 2, range.h});
+    if (std::abs(amount) < .15f) // too little to see the time
+        ghost(p, range, (amount < 0.f ? -.6f : .6f) * reach, shape);
+    plot(p, range, reach, amount ? p.ink : kFaint, [&](float t) { return amount * shape(t); });
+    drop(p.c, g, at, held);
 }
 
 // A rate against the beats when it follows them.
@@ -697,12 +775,15 @@ void lfo(const Cell& p, SynthParam id)
     const bool first = id == kLfoRate;
     const int sync = first ? int(p.get(kLfoSync)) : 0, shape = first ? 1 : int(p.get(id));
     const float rate = p.get(first ? kLfoRate : SynthParam(id + 1)), phase = first ? p.get(kLfoPhase) : 0.f;
-    const float cycles = sync ? float(2 << sync) : 1.f + 7.f * rate;
+    const float free = 1.f + 7.f * rate, cycles = sync ? float(2 << sync) : free;
+    const float reach = std::min(54.f, g.h * .5f - 6.f);
     if (sync)
         for (int beat = 0; beat <= 4; ++beat)
             p.c.fill({g.x + beat * (g.w - 1) / 4, g.y, 1, g.h}, kRail);
     axis(p, g);
-    plot(p, g, std::min(54.f, g.h * .5f - 6.f), p.ink, [&](float t) { return lfoWave(shape, phase + cycles * t); });
+    if (sync)
+        ghost(p, g, reach, [&](float t) { return lfoWave(shape, phase + free * t); });
+    plot(p, g, reach, p.ink, [&](float t) { return lfoWave(shape, phase + cycles * t); });
 }
 
 void depth(const Cell& p, SynthParam id)
@@ -753,19 +834,20 @@ void pulse(const Cell& p)
     const Rect g = p.graph();
     const float width = .05f + .9f * p.get(kPulse);
     axis(p, g);
-    plot(p, g, std::min(46.f, g.h * .5f - 4.f), p.ink, [&](float t) { return std::fmod(2.f * t, 1.f) < width ? 1.f : -1.f; });
+    plot(p, g, std::min(46.f, g.h * .5f - 4.f), p.ink, [&](float t) { return pulseMean(2.f * t, 2.f / g.w, width); });
 }
 
+constexpr int slopeHeight(int cell) { return std::min(96, cell - 36); }
 // How far the cutoff follows the key or how hard it is played.
 void slope(const Cell& p, SynthParam id)
 {
     const Rect g = p.graph();
-    const float amount = p.get(id) / (id == kKeyTrack ? 1.f : 4.f), half = std::min(48.f, g.h * .5f - 6.f);
-    const float x = g.x + g.w * .5f, y = p.middle();
-    axis(p, g);
-    p.c.stroke(x - half, y + half, x + half, y - half, .8f, kRail);
-    p.c.stroke(x - half, y + half * amount, x + half, y - half * amount, 1.3f, amount ? p.ink : kFaint);
-    p.c.dot(x + half, y - half * amount, 4.5f, kGlint);
+    const float amount = p.get(id) / (id == kKeyTrack ? 1.f : 4.f), size = float(slopeHeight(p.r.h));
+    const float left = g.x + g.w * .5f - 48.f, right = left + 96.f, low = p.middle() + size * .5f;
+    p.c.fill({g.x, int(low), g.w, 1}, kGrid);
+    p.c.stroke(left, low, right, low - size, .8f, kRail);
+    p.c.stroke(left, low, right, low - size * amount, 1.3f, amount ? p.ink : kFaint);
+    p.c.dot(right, low - size * amount, 4.5f, kGlint);
 }
 
 // Two notes that overlap, and whether the envelope starts again with the second.
@@ -780,11 +862,19 @@ void notes(const Cell& p)
     p.c.round({second, int(low) + 32, g.x + g.w - second, 8}, 4, kRail, kRail);
     p.c.fill({second, int(low - high), 1, int(high) + 14}, kGrid);
     float points[kMaxTrace];
-    for (int i = 0; i < g.w; ++i)
+    auto run = [&](bool again) {
+        for (int i = 0; i < g.w; ++i)
+        {
+            const float t = i / float(g.w), from = again && t >= .45f ? t - .45f : t;
+            points[i] = low - high * (from < .07f ? from / .07f : .4f + .6f * std::exp(-(from - .07f) * 9.f));
+        }
+    };
+    if (trigger == 0) // it goes by the glide, and could do the other
     {
-        const float t = i / float(g.w), from = again && t >= .45f ? t - .45f : t;
-        points[i] = low - high * (from < .07f ? from / .07f : .4f + .6f * std::exp(-(from - .07f) * 9.f));
+        run(!again);
+        p.c.curve(g.x, points, g.w, .8f, kGhost);
     }
+    run(again);
     glow(p.c, g.x, points, g.w, p.ink);
 }
 
@@ -817,41 +907,71 @@ void fifth(const Cell& p)
     });
 }
 
-// The voices of a stack, by the rule of the sound (stereo.cpp).
+// The voices of a stack, by the rule of the sound (stereo.cpp). Of one that is off, the first voice sounds alone in the
+// middle, and the others stand where they would come in.
 struct Stacked
 {
+    bool on;
     int n;
     float side, middle, spread, width, pan;
     explicit Stacked(const double* p)
-        : n(p[2] == 0. ? 1 : int(p[0])), side(float(p[2]) / n), middle(1.f - (n - 1) * side),
-          spread(std::sqrt(float(p[1]))), width(float(p[3])), pan(float(p[5]))
+        : on(p[0] > 1. && p[2] != 0.), n(p[0] > 1. ? int(p[0]) : 3), side(float(p[2]) / n), middle(1.f - (n - 1) * side),
+          spread(float(p[1])), width(float(p[3])), pan(float(p[5]))
     {
+    }
+    bool sounds(int i) const { return on || i == 0; }
+    uint32_t tone(int i, uint32_t ink) const
+    {
+        return sounds(i) ? shade(kRail, ink, 110 + unsigned(146 * loud(i))) : kGhost;
     }
     float at(int i) const
     {
-        return i == 0 ? (n % 2 ? 0.f : -1.f) :
+        return i == 0 ? (n % 2 || !on ? 0.f : -1.f) :
             (i == n - 1 && n % 2 == 0 ? 1.f : (i % 2 ? -1.f : 1.f) * float((i + 1) / 2) / std::max(1, n / 2));
     }
     float pitch(int i) const { return (i ? at(i) : at(i) * side / middle) * spread; }
-    float loud(int i) const { return (i ? side : middle) / std::max(side, middle); }
+    float loud(int i) const { return i || on ? (i ? side : middle) / std::max(side, middle) : 1.f; }
 };
 
-// The voices by pitch, as tall as they are loud.
-void voices(const Cell& p, const double* values)
+// How many voices, as a ladder. The way of a finger from one rung to the next is that of a step of its list.
+constexpr int mostVoices = 8;
+Rect rung(const Rect& cell, int x, int i)
 {
-    const Rect g = p.graph();
+    const int pitch = std::min(24, (cell.h - 23) / mostVoices), low = cell.y + (cell.h + mostVoices * pitch) / 2;
+    return {x - 21, low - (i + 1) * pitch + 3, 43, pitch - 6};
+}
+void ladder(const Cell& p, int count)
+{
+    for (int i = 0; i < mostVoices; ++i)
+    {
+        const Rect step = rung(p.r, p.x, i);
+        if (i < count)
+            p.c.round(step, 3, shade(p.ink, 0xff12171a, 40), shade(p.ink, 0xff12171a, 110));
+        else
+            p.c.rim(step, 3, kKeyEdge);
+    }
+}
+
+// A stack as a pad: how far the voices spread in pitch across, and up how much there is of the others against the one
+// in the middle. They end at the cursor's height.
+void stack(const Cell& p, Rect g, const double* values, bool held)
+{
+    const Rect range = cursorRange(g);
     const Stacked s(values);
-    const float middle = g.x + g.w * .5f, low = g.y + g.h - 6.f, high = g.h - 18.f;
-    p.c.fill({g.x, int(low) + 5, g.w, 1}, kGrid);
-    p.c.fill({int(middle), g.y, 1, g.h - 2}, kGrid);
+    const Point at = cursorAt(range, float(values[1]), float(values[2]));
+    const float middle = range.x + range.w * .5f, low = range.y + range.h - 1.f;
+    p.c.fill({g.x + 1, int(low) + 5, g.w - 2, 1}, kGrid);
+    p.c.fill({int(middle), g.y + 1, 1, g.h - 2}, kGrid);
     for (int i = s.n - 1; i >= 0; --i)
     {
-        const float x = middle + s.pitch(i) * (g.w * .5f - 12.f), top = low - high * (.12f + .88f * s.loud(i));
-        const uint32_t tone = shade(kRail, p.ink, 110 + unsigned(146 * s.loud(i)));
-        p.c.stroke(x, low, x, top, 5.f, tone, 40);
+        const float x = middle + s.pitch(i) * (range.w * .5f - 8.f), top = i ? float(at.y) : float(range.y);
+        const uint32_t tone = s.tone(i, p.ink);
+        if (s.sounds(i))
+            p.c.stroke(x, low, x, top, 5.f, tone, 40);
         p.c.stroke(x, low, x, top, 1.6f, tone);
         p.c.dot(x, top, 4.5f, tone);
     }
+    drop(p.c, g, at, held);
 }
 
 // The voices between the speakers.
@@ -865,7 +985,7 @@ void places(const Cell& p, const double* values)
     {
         const float place = std::clamp(s.at(i) * s.width * (1.f - std::abs(s.pan)) + s.pan, -1.f, 1.f);
         const float dx = 40.f * place, dy = 100.f - 8.f * place * place;
-        const uint32_t tone = shade(kRail, p.ink, 110 + unsigned(146 * s.loud(i)));
+        const uint32_t tone = s.tone(i, p.ink);
         p.c.stroke(x, low, x + dx, low - dy, 1.f, tone);
         p.c.dot(x + dx, low - dy, 4.f, tone);
     }
@@ -885,14 +1005,15 @@ void starts(const Cell& p, const double* values)
     p.c.curve(g.x, points, g.w, 1.f, kRail);
     for (int i = s.n - 1; i >= 0; --i)
     {
-        const int at = std::min(int(values[4] * i / s.n * g.w), g.w - 1);
-        p.c.dot(g.x + at + .5f, points[at], 4.f, shade(kRail, p.ink, 110 + unsigned(146 * s.loud(i))));
+        const float at = float(values[4]) * i / s.n;
+        p.c.dot(g.x + .5f + at * (g.w - 1), p.middle() - reach * std::sin(kTurn * at), 4.f, s.tone(i, p.ink));
     }
 }
 
+constexpr int panWidth = 88;
 void balance(const Cell& p, float pan)
 {
-    constexpr int reach = 32;
+    constexpr int reach = panWidth / 2;
     const float y = p.middle(), x = p.x + reach * pan;
     p.c.stroke(float(p.x - reach), y, float(p.x + reach), y, 3.f, kRail);
     p.c.fill({p.x, int(y) - 12, 1, 24}, kFaint);
@@ -903,11 +1024,12 @@ void balance(const Cell& p, float pan)
     center(p.c, p.x + reach, int(y) + 22, "R", small, kSoft);
 }
 
+constexpr int faderHeight(int cell) { return cell - 32; }
 // An amount as a column of light, from its lowest value or from zero in the middle.
 void fader(const Cell& p, const ParamInfo& param, bool held)
 {
     constexpr int half = 21;
-    const Rect bar{p.x - half, p.r.y + 16, 2 * half, p.r.h - 32};
+    const Rect bar{p.x - half, p.r.y + 16, 2 * half + 1, faderHeight(p.r.h)};
     const bool signedRange = param.min < 0. && param.max == -param.min;
     const double now = (p.values[synthIndex(SynthParam(param.id))] - param.min) / (param.max - param.min);
     const int low = bar.y + bar.h, zero = signedRange ? bar.y + bar.h / 2 : low, at = low - int(now * bar.h + .5);
@@ -943,29 +1065,31 @@ int destinationFor(SynthParam id)
 }
 
 // The eight routes, two to a page and a page to a row. A target is a button too: it picks from the pages.
+constexpr int depthWidth = 88;
 Rect routeKey(Rect r, int x) { return {x - 57, r.y + 7, 114, r.h - 14}; }
 
-void routeCell(const Cell& p, int width, int route, const ParamInfo* params, bool shown, bool held)
+void routeCell(const Cell& p, int width, int route, const ParamInfo* params, bool shown, int pressed)
 {
     Canvas& c = p.c;
     const uint32_t first = synthIndex(kRoute1Source) + 3 * route;
     const double *value = p.values + first, amount = value[2];
-    const bool on = value[0] != 0. && value[1] != 0.;
+    const bool on = value[0] != 0. && value[1] != 0., held = pressed == 2;
     const int slot = route % 2 * 3, y = p.r.y + p.r.h / 2;
-    const int source = encoderX(width, slot), target = encoderX(width, slot + 1), depth = encoderX(width, slot + 2);
+    const int source = columnMiddle(width, slot), target = columnMiddle(width, slot + 1), depth = columnMiddle(width, slot + 2);
     char text[24] = {char('1' + route), 0};
     c.text(p.r.x + 7, p.r.y + 7, text, small, shown ? kLime : kFaint);
     params[first].toText(value[0], text, sizeof text);
     center(c, source, y - 5, text, label, value[0] ? kInk : kFaint);
     const Rect button = routeKey(p.r, target);
-    c.round(button, radius, kKey, kKey);
-    c.rim(button, radius, on ? 0xff7d9440 : kKeyEdge);
+    const uint32_t face = pressed == 1 ? 0xff303b41 : kKey;
+    c.round(button, radius, face, face);
+    c.rim(button, radius, pressed == 1 ? kLime : on ? 0xff7d9440 : kKeyEdge);
     params[first + 1].toText(value[1], text, sizeof text);
     center(c, target, y - 5, value[1] ? text : "Pick", label, value[1] ? kInk : kSoft);
     // The depth runs from the middle, either way.
     params[first + 2].toText(amount, text, sizeof text);
     center(c, depth, y - 12, text, small, held ? kGlint : on ? kInk : kFaint);
-    constexpr int reach = 34;
+    constexpr int reach = depthWidth / 2;
     const float to = depth + reach * float(amount), line = y + 9.f;
     c.stroke(float(depth - reach), line, float(depth + reach), line, 2.5f, kRail);
     if (amount)
@@ -1018,7 +1142,10 @@ void SynthScreen::open(int width, int height)
     height_ = height;
     fullLayout_ = width >= 710 && height >= 250;
     if (!fullLayout_)
+    {
         bank_ = -1;
+        showFilter(false); // there is no room for the tabs
+    }
     place();
     // The host's encoder page may have moved while the screen was closed, and a track switch rebuilds its encoders.
     synth_.suggestPage(pageOf(bank_));
@@ -1084,21 +1211,44 @@ void SynthScreen::place()
     }
 }
 
-// The filter's window inside its cell.
-Rect SynthScreen::padArea() const
+// The window of a pad inside its cell.
+Rect SynthScreen::padArea(int slot) const
+{
+    const Rect r = rect_[kCell1 + slot];
+    if (!fullLayout_ || layouts[pageOf(bank_)][slot] != Pad)
+        return r.inset(1);
+    return {r.x + 1, r.y, r.w - 2, r.h - 1}; // below the tabs
+}
+
+// The pad of a setting that stands across it.
+int SynthScreen::padOf(SynthParam across) const
 {
     for (int slot = 0; slot < columns; ++slot)
-        if (!showsRoutes(bank_) && layouts[pageOf(bank_)][slot] == Pad)
-        {
-            const Rect r = rect_[kCell1 + slot];
-            return fullLayout_ ? Rect{r.x + 1, r.y, r.w - 2, r.h - 1} : r.inset(1);
-        }
-    return {};
+        if (!showsRoutes(bank_) && isPad(layouts[pageOf(bank_)][slot]) && card(slot) == across)
+            return slot;
+    return -1;
 }
 
 SynthParam SynthScreen::card(int slot) const
 {
-    return static_cast<SynthParam>(synth_.remotePage(pageOf(bank_)).params[slot]);
+    return static_cast<SynthParam>(synth_.encoder(pageOf(bank_), slot));
+}
+
+// The filters have tabs once either one has a type.
+bool SynthScreen::twoFilters() const
+{
+    return synth_.value(synthIndex(kFilterA)) || synth_.value(synthIndex(kFilterB));
+}
+
+// The filter in the windows of the pages that show either one. Their encoders turn that one.
+void SynthScreen::showFilter(bool second)
+{
+    if (second == filterB_)
+        return;
+    endDrag();
+    filterB_ = second;
+    synth_.pagesChanged();
+    synth_.suggestPage(pageOf(bank_));
 }
 
 // The encoder under a point of the cells.
@@ -1123,7 +1273,13 @@ bool SynthScreen::differs(Panel panel, const View& a, const View& b) const
     if (panel == kBanks)
         return a.bank != b.bank; // of the pages, only those of the routes keep their cells
     if (panel == kModes)
-        return changed(kMode) || changed(kFilterA) || changed(kFilterB);
+    {
+        // The edge around it and the window is one.
+        auto held = [](const View& v) {
+            return v.drag == kCutoff || v.drag == kResonance || v.drag == kBCutoff || v.drag == kBRes;
+        };
+        return changed(kMode) || changed(kFilterA) || changed(kFilterB) || a.filterB != b.filterB || held(a) != held(b);
+    }
     if (panel < kCell1)
         return false;
     int slot = panel - kCell1;
@@ -1150,15 +1306,14 @@ bool SynthScreen::differs(Panel panel, const View& a, const View& b) const
             in.add({kSubShape, kSubWidth});
         break;
     case Pad:
-    {
-        const FilterIds f = filterOf(page);
-        in.add({f.type, f.type == kFilterA ? kMode : SynthParam{}});
+        if (a.filterB != b.filterB)
+            return true;
+        in.add({id == kBCutoff ? kFilterB : kFilterA, id == kBCutoff ? SynthParam{} : kMode});
         break;
-    }
     case Cutoff: in.add({kFilterA, kMode, kResonance}); break;
     case Type: in.add(id == kFilterA ? kMode : SynthParam{}); break;
     case Drive: in.add({kDriveCurve, kDrive}); break;
-    case Sweep:
+    case Sweep: case Fall:
         if (id == kPitchStart)
             break;
         in.add({kFilterEnv, kFilterDecay});
@@ -1167,7 +1322,7 @@ bool SynthScreen::differs(Panel panel, const View& a, const View& b) const
         break;
     case Lfo: in.add(id == kLfoRate ? kLfoPhase : SynthParam{}); break;
     case Notes: in.add(kGlide); break;
-    case Places: case Starts:
+    case Spread: case Places: case Starts:
         for (int i = 0; i < columns; ++i) // the voices, their levels and pan
             in.add(card(i));
         break;
@@ -1191,22 +1346,37 @@ void SynthScreen::draw(Canvas& c, Panel panel, const View& v)
         const Rect plate = over(width_, 0, 1, 0, keyHeight);
         if (pick_)
         {
-            key(c, plate, encoderX(width_, 0), "Cancel", false);
+            key(c, plate, "Cancel", false);
             return;
         }
+        constexpr int lampSize = 15, lampGap = 6;
+        const int left = plate.x + (plate.w - panel_art::logoWidth - lampGap - lampSize) / 2;
         c.clear(r);
         c.cell(plate, radius, kPage, kPage);
         if (panel == kBrand)
-            c.image(encoderX(width_, 0) - panel_art::logoWidth / 2, 7, panel_art::logo, panel_art::logoCover,
+            c.image(left, (plate.h - panel_art::logoHeight) / 2, panel_art::logo, panel_art::logoCover,
                     panel_art::logoWidth, panel_art::logoHeight);
         else
-            lamp(c, float(r.x + r.w / 2), 16.f, v.voices != 0);
+            lamp(c, left + panel_art::logoWidth + lampGap + .5f * lampSize, .5f * plate.h, v.voices != 0);
         return;
     }
     case kViews:
         c.clear(r);
         for (int i = 0; i < viewCount; ++i)
-            key(c, over(width_, i + 1, 1, 0, keyHeight), encoderX(width_, i + 1), views[i], i == viewOf(v.bank));
+        {
+            const Rect at = over(width_, i + 1, 1, 0, keyHeight);
+            const bool here = i == viewOf(v.bank);
+            if (!pick_)
+                key(c, at, views[i], here);
+            else if (i == 0) // what to do now stands in the light, beside the way out
+                key(c, at, "Pick a target", true);
+            else
+            {
+                key(c, at, views[i], false);
+                if (here)
+                    c.rim(at, radius, kLime);
+            }
+        }
         return;
     case kBanks:
         // Plain names over their encoders, as the host names its own pages.
@@ -1215,7 +1385,7 @@ void SynthScreen::draw(Canvas& c, Panel panel, const View& v)
             const Rect tab = over(width_, i, 1, r.y, r.h);
             const bool active = i == v.bank % columns;
             c.cell(tab, radius, 0xff101517, 0xff101517);
-            center(c, encoderX(width_, i), r.y + 10, banks[v.bank / columns * columns + i].name, label, active ? kLime : kSoft);
+            center(c, tab, r.y + 10, banks[v.bank / columns * columns + i].name, label, active ? kLime : kSoft);
             if (active)
                 c.fill({tab.x + 6, r.y + r.h - 3, tab.w - 12, 2}, kLime);
         }
@@ -1229,9 +1399,12 @@ void SynthScreen::draw(Canvas& c, Panel panel, const View& v)
     {
         const int route = panel - kCell1;
         const bool shown = v.bank == bankOf(firstRoutes + route / 2);
-        ground(c, r, shown ? 0xff7d9440 : kEdge);
-        routeCell({c, r, 0, kLime, v.v}, width_, route, &synth_.param(0), shown,
-                  v.drag == SynthParam(kRoute1Depth + 3 * route));
+        const int pressed = v.drag ? int(v.drag) - int(kRoute1Source) - 3 * route : -1;
+        const bool here = pressed >= 0 && pressed < 3;
+        ground(c, r, here ? kLime : shown ? 0xff7d9440 : kEdge);
+        routeCell({c, r, 0, kLime, v.v}, width_, route, &synth_.param(0), shown, here ? pressed : -1);
+        if (here && pressed != 1) // the target is a button, and lights up itself
+            underFinger(c, r, columnMiddle(width_, route % 2 * 3 + pressed), kLime);
         shadeForPick(c, r, route % 2 * 3, 3);
         return;
     }
@@ -1249,18 +1422,19 @@ void SynthScreen::draw(Canvas& c, Panel panel, const View& v)
     for (int i = 0; i < span; ++i)
         if (v.drag && v.drag == card(slot + i))
             held = i;
-    ground(c, whole, bank_ < 0 && v.selected == id ? (id == kOsc1 ? 0xff7d9440 : 0xff66718a) : kEdge);
-    const FilterIds f = filterOf(page);
+    // A cell lights up under a finger.
+    ground(c, whole, held >= 0 ? inkOf(id) : bank_ < 0 && v.selected == id ? (id == kOsc1 ? 0xff7d9440 : 0xff66718a) : kEdge);
     if (panel == kModes)
     {
         if (!pick_)
-            modes(c, r, &synth_.param(0), v.v, f.type == kFilterB);
+            modes(c, r, &synth_.param(0), v.v, isFilterPage(page) || v.get(kFilterA) || v.get(kFilterB),
+                  id == kBCutoff);
         shadeForPick(c, whole, slot, span);
         return;
     }
     const auto& param = synth_.param(synthIndex(id));
-    const Cell p{c, whole, encoderX(width_, slot), inkOf(id), v.v};
-    const double* stack = v.v + synthIndex(page == 13 ? kUni2Count : kUni1Count);
+    const Cell p{c, whole, columnMiddle(width_, slot), inkOf(id), v.v};
+    const double* voices = v.v + synthIndex(page == 13 ? kUni2Count : kUni1Count);
     switch (layouts[page][slot])
     {
     case Slices:
@@ -1283,15 +1457,22 @@ void SynthScreen::draw(Canvas& c, Panel panel, const View& v)
         for (int i = 0; i < g.w; ++i)
             points[i] = p.middle() - points[i] * 54.f;
         axis(p, g);
+        if (v.get(kSubShape) != kSubPulse) // the width waits for the pulse
+            ghost(p, g, 54.f, [&](float t) { return pulseMean(2.f * t, 2.f / g.w, subWidth(p.get(kSubWidth))); });
         lit(p, g, points, p.ink);
         break;
     }
     case Colour: colour(p, int(v.get(id))); break;
-    case Pad:
+    case Pad: case Fall: case Spread:
     {
-        const Rect outer = c.clip(), g = padArea();
+        const Rect outer = c.clip(), g = padArea(slot);
         c.setClip(outer.intersect(g)); // the cursor stays inside its window
-        filterWindow(p, g, f, held >= 0 || v.pad);
+        if (id == kFilterDecay)
+            fall(p, g, held >= 0);
+        else if (id == kUni1Detune || id == kUni2Detune)
+            stack(p, g, voices, held >= 0);
+        else
+            filterWindow(p, g, id == kBCutoff, held >= 0);
         c.setClip(outer);
         break;
     }
@@ -1319,30 +1500,36 @@ void SynthScreen::draw(Canvas& c, Panel panel, const View& v)
     case Rise: rise(p); break;
     case Blend: crossing(p); break;
     case Pure: fifth(p); break;
-    case Voices: voices(p, stack); break;
-    case Places: places(p, stack); break;
-    case Starts: starts(p, stack); break;
+    case Voices: ladder(p, int(v.get(id))); break;
+    case Places: places(p, voices); break;
+    case Starts: starts(p, voices); break;
     case Pan: balance(p, float(v.get(id))); break;
     case Fader: fader(p, param, held >= 0); break;
     default: break;
     }
+    if (held >= 0 && !v.pad)
+        underFinger(c, whole, columnMiddle(width_, slot + held), p.ink);
     if (v.fine && held >= 0)
-        center(c, encoderX(width_, slot + held), whole.y + whole.h - 13, "Fine", small, kInk);
+        center(c, columnMiddle(width_, slot + held), whole.y + whole.h - 15, "Fine", small, kInk);
     shadeForPick(c, whole, slot, span);
 }
 
-// While a target is being picked, its settings have a frame and the rest steps back.
+// While a target is being picked, what can be one has a frame and some light, and the rest steps back.
 void SynthScreen::shadeForPick(Canvas& c, const Rect& cell, int slot, int span) const
 {
     if (!pick_)
         return;
     for (int i = slot; i < slot + span; ++i)
     {
-        const Rect column = over(width_, i, 1, cell.y, cell.h);
-        if (destinationFor(card(i)))
-            c.rim(column.inset(4), radius, kLime);
-        else
-            c.fill(column, kPage, 170);
+        const Rect column = over(width_, i, 1, cell.y, cell.h), frame = column.inset(4);
+        if (!destinationFor(card(i)))
+        {
+            c.fill(column, kPage, 190);
+            continue;
+        }
+        c.round(frame, radius, kLime, kLime, 26);
+        c.rim(frame, radius, kLime);
+        c.rim(frame.inset(1), radius - 1, kLime);
     }
 }
 
@@ -1395,8 +1582,11 @@ uint32_t SynthScreen::paint(Canvas& c, bool full, sixteen_screen_rect_t* dirty, 
     }
     if (c.width() != width_ || c.height() != height_)
         open(c.width(), c.height());
+    if (filterB_ && !twoFilters())
+        showFilter(false); // another sound has only the classic filter, and no tabs
     View now{};
     now.bank = bank_;
+    now.filterB = filterB_;
     now.fine = fine_;
     now.pad = drag_ && axis_ == Axis::Pad;
     for (uint32_t i = 0; i < kSynthParamCount; ++i)
@@ -1464,6 +1654,8 @@ bool SynthScreen::begin(int x, int y)
     {
         // A view opens on the page it was last left on when that is the latest one, else on its first.
         const int view = columnAt(width_, x) - 1;
+        if (view == 0 && pick_) // it says so there
+            return true;
         if (view != viewOf(bank_))
             chooseBank(view == 0 ? -1 : view == viewOf(lastBank_) ? lastBank_ : (view - 1) * columns);
         opened_ = pick_ != 0;
@@ -1486,26 +1678,28 @@ bool SynthScreen::begin(int x, int y)
     started_ = false;
     if (const Rect bar = rect_[kModes]; bar.contains(x, y))
     {
-        const bool second = filterOf(pageOf(bank_)).type == kFilterB;
-        const bool two = second || synth_.value(synthIndex(kFilterA)) || synth_.value(synthIndex(kFilterB));
+        const bool page = isFilterPage(pageOf(bank_)), two = page || twoFilters();
         const Rect tabs = modeBar(bar);
         const int count = two ? 2 : 4, tab = std::clamp((x - tabs.x) * count / tabs.w, 0, count - 1);
-        if (two)
+        if (page)
             chooseBank(bankOf(14 + tab));
+        else if (two)
+            showFilter(tab);
         else if (tab != synth_.value(synthIndex(kMode)))
             edit(kMode, tab, G::Single);
-        return true;
-    }
-    if (const Rect pad = padArea(); pad.contains(x, y))
-    {
-        drag_ = filterOf(pageOf(bank_)).cutoff;
-        axis_ = Axis::Pad;
-        move(x, y);
         return true;
     }
     const int slot = slotAt(x, y);
     if (slot < 0)
         return false;
+    for (int first = 0; first < columns && !showsRoutes(bank_); ++first)
+        if (isPad(layouts[pageOf(bank_)][first]) && rect_[kCell1 + first].contains(x, y))
+        {
+            drag_ = card(first);
+            axis_ = Axis::Pad;
+            move(x, y);
+            return true;
+        }
     // A finger over an encoder turns it.
     drag_ = card(slot);
     if (showsRoutes(bank_))
@@ -1513,6 +1707,11 @@ bool SynthScreen::begin(int x, int y)
         int row = 0;
         while (row < 3 && y >= rect_[kCell1 + 2 * row + 2].y)
             ++row;
+        if (const int bank = bankOf(firstRoutes + row); bank != bank_)
+        {
+            chooseBank(bank); // the encoders come to the route
+            opened_ = true;
+        }
         drag_ = SynthParam(kRoute1Source + 6 * row + slot);
     }
     else if (drag_ == kOsc1 || drag_ == kOsc2)
@@ -1520,21 +1719,64 @@ bool SynthScreen::begin(int x, int y)
     return true;
 }
 
+// Whether a tap changes something here.
+bool SynthScreen::taps(SynthParam id) const
+{
+    return id == kOsc1Shape || id == kOsc2Shape || synth_.param(synthIndex(id)).flags & CLAP_PARAM_IS_ENUM;
+}
+
+// Where a setting is drawn as something to hold, how many pixels that goes for the whole range. It stays under the
+// finger. Other settings answer 0, and a finger goes 160 pixels for theirs.
+int SynthScreen::handle(bool horizontal) const
+{
+    if (!fullLayout_)
+        return 0;
+    if (showsRoutes(bank_))
+        return horizontal && (drag_ - kRoute1Source) % 3 == 2 ? depthWidth : 0;
+    const int page = pageOf(bank_);
+    for (int slot = 0; slot < columns; ++slot)
+    {
+        if (card(slot) != drag_)
+            continue;
+        int first = slot;
+        while (layouts[page][first] == More)
+            --first;
+        const Rect cell = rect_[kCell1 + first];
+        const bool sustain = slot - first == spanOf(page, first) - 2;
+        switch (layouts[page][first])
+        {
+        case Fader: return horizontal ? 0 : faderHeight(cell.h);
+        case Slope: return horizontal ? 0 : slopeHeight(cell.h);
+        case Pan: return horizontal ? panWidth : 0;
+        case Phase: return horizontal ? cell.w - 18 : 0;
+        case Stages:
+            if (sustain)
+                return horizontal ? 0 : contourHeight(cell.h);
+            return horizontal ? columnEdge(width_, slot + 1) - columnEdge(width_, slot) - 2 * stageInset : 0;
+        default: return 0;
+        }
+    }
+    return 0;
+}
+
 void SynthScreen::move(int x, int y)
 {
     using G = PluginBase::Gesture;
     if (axis_ == Axis::Pad)
     {
-        const Rect r = cursorRange(padArea());
-        const double u = (double(x) - r.x) / std::max(1, r.w - 1);
-        const double v = (double(y) - r.y) / std::max(1, r.h - 1);
-        auto update = [&](SynthParam id, double next) {
-            next = std::clamp(next, 0., 1.);
+        const int slot = padOf(drag_);
+        const Rect r = cursorRange(padArea(slot));
+        auto update = [&](SynthParam id, int way, int whole) {
+            const auto& param = synth_.param(synthIndex(id));
+            // Zero in the middle takes the pixel on either side too. More would let the finger slip off the cursor.
+            const bool rests = param.min < 0. && std::abs(2 * way - whole) <= 2;
+            const double at = rests ? .5 : std::clamp(double(way) / std::max(1, whole), 0., 1.);
+            const double next = param.min + at * (param.max - param.min);
             if (!started_ || next != synth_.value(synthIndex(id)))
                 edit(id, next, started_ ? G::None : G::Begin);
         };
-        update(filterOf(pageOf(bank_)).cutoff, u);
-        update(filterOf(pageOf(bank_)).resonance, 1. - v);
+        update(drag_, x - r.x, r.w - 1);
+        update(card(slot + 1), r.y + r.h - 1 - y, r.h - 1);
         started_ = true;
         return;
     }
@@ -1542,24 +1784,47 @@ void SynthScreen::move(int x, int y)
     // axis becomes a precision modifier. Preserve partial steps and discard overshoot.
     x = std::clamp(x, 0, width_ - 1);
     y = std::clamp(y, 0, height_ - 1);
-    const int dx = x - lastX_, up = lastY_ - y;
-    if (axis_ == Axis::Pending)
-    {
-        if (std::max(std::abs(dx), std::abs(up)) < 4)
-            return;
-        axis_ = std::abs(dx) > std::abs(up) ? Axis::Horizontal : Axis::Vertical;
-    }
-    const bool horizontal = axis_ == Axis::Horizontal;
-    const int travel = horizontal ? dx : up;
     const auto& param = synth_.param(synthIndex(drag_));
     const bool stepped = param.flags & CLAP_PARAM_IS_STEPPED;
-    fine_ = !stepped && std::abs(horizontal ? up : dx) >= 36;
     const int step = (param.flags & CLAP_PARAM_IS_ENUM) && param.max < 16 ? 24 : 8;
-    const double amount = stepped ? travel / step : travel * (param.max - param.min) / (fine_ ? 1280. : 160.);
-    const double now = synth_.value(synthIndex(drag_));
-    const double next = std::clamp(now + amount, param.min, param.max);
-    const bool limit = (travel < 0 && next == param.min) || (travel > 0 && next == param.max);
-    const int used = stepped && !limit ? (travel / step) * step : travel;
+    if (axis_ == Axis::Pending)
+    {
+        // A tap slides on the unit's panel, by 5 to 15 pixels and at times by more. Where one does something, only a
+        // longer way is a drag: the first step of a list, or the start of a range.
+        constexpr int wobble = 4, slide = 24;
+        const int dx = x - lastX_, up = lastY_ - y, far = std::max(std::abs(dx), std::abs(up));
+        const bool waits = taps(drag_);
+        if (far < (waits ? slide : wobble))
+            return;
+        axis_ = std::abs(dx) > std::abs(up) ? Axis::Horizontal : Axis::Vertical;
+        const int spent = waits ? slide - (stepped ? step : 0) : 0;
+        if (axis_ == Axis::Horizontal)
+            lastX_ += dx < 0 ? -spent : spent;
+        else
+            lastY_ -= up < 0 ? -spent : spent;
+        grip_ = synth_.value(synthIndex(drag_));
+    }
+    const int dx = x - lastX_, up = lastY_ - y;
+    const bool horizontal = axis_ == Axis::Horizontal;
+    const int travel = horizontal ? dx : up, way = handle(horizontal);
+    fine_ = (way || !stepped) && std::abs(horizontal ? up : dx) >= 36;
+    const double now = synth_.value(synthIndex(drag_)), whole = param.max - param.min;
+    double next = 0;
+    int used = travel;
+    if (way)
+    {
+        // Past an end the handle waits for the finger to come back to it.
+        grip_ += travel * whole / (way * (fine_ ? 8. : 1.));
+        next = std::clamp(stepped ? std::round(grip_) : grip_, param.min, param.max);
+    }
+    else
+    {
+        const double amount = stepped ? travel / step : travel * whole / (fine_ ? 1280. : 160.);
+        next = std::clamp(now + amount, param.min, param.max);
+        const bool limit = (travel < 0 && next == param.min) || (travel > 0 && next == param.max);
+        if (stepped && !limit)
+            used = travel / step * step;
+    }
     if (horizontal)
         lastX_ += used;
     else
@@ -1582,7 +1847,7 @@ void SynthScreen::endDrag(bool release)
         edit(id, synth_.value(synthIndex(id)), G::End);
         if (axis_ == Axis::Pad)
         {
-            const SynthParam other = filterOf(pageOf(bank_)).resonance;
+            const SynthParam other = card(padOf(id) + 1);
             edit(other, synth_.value(synthIndex(other)), G::End);
         }
     }
@@ -1598,7 +1863,7 @@ void SynthScreen::tap(SynthParam id)
     using G = PluginBase::Gesture;
     if (id >= kRoute1Source)
     {
-        const int route = (id - kRoute1Source) / 3, bank = bankOf(firstRoutes + route / 2);
+        const int route = (id - kRoute1Source) / 3;
         if ((id - kRoute1Source) % 3 == 1)
         {
             pick_ = route + 1;
@@ -1606,18 +1871,24 @@ void SynthScreen::tap(SynthParam id)
             chooseBank(bankOf(0));
             return;
         }
-        if (bank != bank_)
-        {
-            chooseBank(bank); // the encoders come to the route
+        if (opened_) // it has brought the encoders
             return;
-        }
     }
     // A finished morph sounds as its target.
     if (bank_ < 0 && (id == kOsc1 || id == kOsc2) && synth_.value(synthIndex(id == kOsc1 ? kOsc1Morph : kOsc2Morph)) == 1.)
         id = id == kOsc1 ? kOsc1Shape : kOsc2Shape;
     const auto& param = synth_.param(synthIndex(id));
     const double now = synth_.value(synthIndex(id));
-    if (id == kOsc1Shape || id == kOsc2Shape)
+    if (id == kUni1Count || id == kUni2Count)
+    {
+        const Rect cell = rect_[kCell1];
+        int count = 1; // the rung under the finger
+        while (count < mostVoices && lastY_ < rung(cell, 0, count - 1).y - 3)
+            ++count;
+        if (count != now)
+            edit(id, count, G::Single);
+    }
+    else if (id == kOsc1Shape || id == kOsc2Shape)
         edit(id, (int(now * 3 + 1.e-6) + 1) % 4 / 3., G::Single);
     else if (param.flags & CLAP_PARAM_IS_ENUM)
         edit(id, now >= param.max ? param.min : now + 1., G::Single);

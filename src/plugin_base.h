@@ -52,6 +52,9 @@ struct PluginDef
     uint32_t pageCount;
     bool effect;          // true: a main stereo input as well as the main stereo output (SPEC 3, Audio)
     uint8_t stateVersion; // the first byte of the saved state; raise it when the meaning of a saved value changes
+    // Where a host's reset puts a parameter. The value in the table is where a new instance starts, and what a saved
+    // state without that parameter means.
+    double (*resetValue)(clap_id id, double start);
 };
 
 constexpr uint32_t kMaxParams = 192;
@@ -84,8 +87,8 @@ class PluginBase
     // Parameters by index into the table. Any thread.
     double value(uint32_t index) const { return values_[index].load(std::memory_order_relaxed); }
     const ParamInfo& param(uint32_t index) const { return def_.params[index]; }
-    const RemotePage& remotePage(uint32_t index) const { return def_.pages[index]; }
     void suggestPage(uint32_t index) const; // [main] align the host encoders with a panel bank
+    void pagesChanged() const;              // [main] encoder() answers otherwise from here on
     int indexOf(clap_id id) const
     {
         // Kerf's permanent ids start at one and follow the parameter table.
@@ -121,6 +124,8 @@ class PluginBase
     virtual void onParamChanged(uint32_t index, double value) {}
     // Called after a state of an older version was read, to convert its values. [main]
     virtual void upgradeState(uint8_t fromVersion, double* values) {}
+    // The parameter of an encoder on a remote-controls page. [main]
+    virtual clap_id encoder(uint32_t page, uint32_t slot) const { return def_.pages[page].params[slot]; }
 
     // ---- Helpers for onProcess ----
     // Handles a CLAP_EVENT_PARAM_VALUE (returns true); any other event returns false. [audio]

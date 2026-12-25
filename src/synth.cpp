@@ -584,6 +584,38 @@ constexpr ParamInfo kSynthParams[kSynthParamCount] = {
     {kRoute8Depth, "8 Depth", -1, 1, 0, kAuto, bipolarText, bipolarFromText},
 };
 
+// Where a reset puts a setting: at nothing or in the middle where it has that, and else at a round number. What is not
+// here goes back to where the synth starts, which is such a value.
+constexpr double kOneKilohertz = 0.56632333478, k5ms = 0.0928379662827, k100ms = 0.2705519609,
+                 k200ms = 0.34144700937, k300ms = 0.391077368172, kOneHertz = 0.5;
+double resetValue(clap_id id, double start)
+{
+    switch (id)
+    {
+    case kDetune: case kResonance: case kFilterEnv: case kKeyTrack: case kLfoPitch: case kOsc2Phase: case kBRes:
+    case kUni1Detune: case kUni1Phase: case kUni2Detune: case kUni2Phase:
+        return 0.;
+    case kMix1: case kSustain: case kUni1Width: case kUni2Width:
+        return 1.;
+    case kMix2: case kUni1Blend: case kUni2Blend:
+        return .5;
+    case kCutoff: case kBCutoff:
+        return kOneKilohertz;
+    case kLfoRate: case kLfo2Rate: case kLfo3Rate: case kLfo4Rate:
+        return kOneHertz;
+    case kAttack:
+        return k5ms;
+    case kPitchDecay:
+        return k100ms;
+    case kEnv2Decay: case kEnv2Release: case kEnv3Decay: case kEnv3Release:
+        return k200ms;
+    case kDecay: case kRelease:
+        return k300ms;
+    default:
+        return start;
+    }
+}
+
 // The six encoders of a page, from left to right. The panel stands over them in the same order, so settings that share
 // a picture are neighbours. Keep the CLAP parameter IDs and the page IDs independent of this order.
 const RemotePage kSynthPages[] = {
@@ -651,10 +683,20 @@ const clap_plugin_descriptor_t kSynthDescriptor = {
 
 namespace
 {
-const PluginDef kSynthDef = {&kSynthDescriptor, kSynthParams, paramCountOf(kSynthParams), kSynthPages, kSynthBanks, false, 1};
+const PluginDef kSynthDef = {&kSynthDescriptor, kSynthParams, paramCountOf(kSynthParams), kSynthPages, kSynthBanks, false, 1,
+                              resetValue};
 }
 
 Synth::Synth(const clap_host_t* host) : PluginBase(host, kSynthDef) {}
+
+// The filter in the window of Sound, Drive and Filter env is the one that the panel shows there.
+clap_id Synth::encoder(uint32_t page, uint32_t slot) const
+{
+    const clap_id id = PluginBase::encoder(page, slot);
+    if (!screen_.showsFilterB() || (page != 0 && page != 4 && page != 7))
+        return id;
+    return id == kCutoff ? kBCutoff : id == kResonance ? kBRes : id;
+}
 
 const clap_plugin_t* createSynth(const clap_host_t* host)
 {

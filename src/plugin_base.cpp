@@ -106,12 +106,27 @@ void PluginBase::setAllFromMain(const double* values)
     screenChanged();
 }
 
+namespace
+{
+const clap_host_remote_controls_t* remoteControls(const clap_host_t* host)
+{
+    auto* ext = host->get_extension(host, CLAP_EXT_REMOTE_CONTROLS);
+    if (!ext)
+        ext = host->get_extension(host, CLAP_EXT_REMOTE_CONTROLS_COMPAT);
+    return static_cast<const clap_host_remote_controls_t*>(ext);
+}
+} // namespace
+
+void PluginBase::pagesChanged() const
+{
+    auto* pages = remoteControls(host_);
+    if (pages && pages->changed)
+        pages->changed(host_);
+}
+
 void PluginBase::suggestPage(uint32_t index) const
 {
-    auto* ext = host_->get_extension(host_, CLAP_EXT_REMOTE_CONTROLS);
-    if (!ext)
-        ext = host_->get_extension(host_, CLAP_EXT_REMOTE_CONTROLS_COMPAT);
-    auto* pages = static_cast<const clap_host_remote_controls_t*>(ext);
+    auto* pages = remoteControls(host_);
     if (pages && pages->suggest_page && index < def_.pageCount)
         pages->suggest_page(host_, index); // page_id is the index in Glue::page
 }
@@ -481,7 +496,7 @@ struct Glue
         std::snprintf(info->name, sizeof info->name, "%s", d.name);
         info->min_value = d.min;
         info->max_value = d.max;
-        info->default_value = d.def;
+        info->default_value = s.def_.resetValue ? s.def_.resetValue(d.id, d.def) : d.def;
         return true;
     }
     static bool paramValue(const clap_plugin_t* p, clap_id id, double* out)
@@ -555,12 +570,11 @@ struct Glue
         const auto& s = self(p);
         if (index >= s.def_.pageCount)
             return false;
-        const RemotePage& page = s.def_.pages[index];
         *out = {};
         out->page_id = index;
-        std::snprintf(out->page_name, sizeof out->page_name, "%s", page.name);
+        std::snprintf(out->page_name, sizeof out->page_name, "%s", s.def_.pages[index].name);
         for (uint32_t k = 0; k < CLAP_REMOTE_CONTROLS_COUNT; ++k)
-            out->param_ids[k] = page.params[k];
+            out->param_ids[k] = s.encoder(index, k);
         return true;
     }
 

@@ -57,8 +57,7 @@ int main(int argc, char** argv)
     std::puts("};\nconstexpr uint8_t pixels[] = {");
     for (size_t i = 0; i < pixels.size(); ++i)
         std::printf("%s%u,%s", i % 24 ? "" : "    ", pixels[i], i % 24 == 23 ? "\n" : "");
-    std::printf("\n};\nconstexpr int capHeight[] = {%d, %d, %d};\n} // namespace kerf::panel_font\n",
-                capHeight[0], capHeight[1], capHeight[2]);
+    std::printf("\n};\nconstexpr int capHeight[] = {%d, %d};\n} // namespace kerf::panel_font\n", capHeight[0], capHeight[1]);
     FT_Done_Face(face);
     FT_Done_FreeType(lib);
 }
