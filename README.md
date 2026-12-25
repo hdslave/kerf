@@ -125,7 +125,7 @@ Each jump a warp makes gets the same polynomial edge correction as the plain wav
 
 ![Unison 1 with five voices and 94 percent stereo width](docs/kerf-unison.png)
 
-**Unison 1** and **Unison 2** set up the two oscillators independently. K1 selects Off (one oscillator) or two through eight voices. K2 sets the detuning of the outer voices up to a semitone in each direction. K3 blends the extra voices into the main oscillator. K4 spreads the stack left and right. K5 offsets the starting phases, and K6 pans the whole stack. Pan works even with a single oscillator. Width at zero keeps a stack together.
+**Unison 1** and **Unison 2** set up the two oscillators independently. K1 selects Off (one oscillator) or two through eight voices, and a tap on the ladder over it picks a number at once. K2 sets the detuning of the outer voices up to a semitone in each direction. K3 blends the extra voices into the main oscillator. The wide picture over K2 and K3 sets both with one finger, detune across and blend up, and shows the pitch and level of each voice. K4 spreads the stack left and right. K5 offsets the starting phases, and K6 pans the whole stack. Pan works even with a single oscillator. Width at zero keeps a stack together.
 
 The sub and noise each run once. The two main oscillators drive cross-modulation even when their stacks have different sizes. The side voices follow the opposite main oscillator for FM. With a mono output bus Kerf averages the left and right channels.
 
@@ -139,11 +139,11 @@ The sub and noise each run once. The two main oscillators drive cross-modulation
 
 ![The matrix with one route from Env 2 to Cutoff and one from LFO 2 to Unison 1 width](docs/kerf-matrix.png)
 
-All eight routes are on the screen at once. Each page puts two of them on the knobs: K1, K2 and K3 are the source, target and signed depth of the left route, and K4, K5 and K6 those of the right one. A green edge marks these two. Tap the source or depth of any other route to bring its page to the knobs, or drag on it to change it where it is.
+All eight routes are on the screen at once. Each page puts two of them on the knobs: K1, K2 and K3 are the source, target and signed depth of the left route, and K4, K5 and K6 those of the right one. A green edge marks these two. Touch any other route to bring it to the knobs. The same touch can go on to change it: drag its source or depth, or tap its target.
 
 ![Picking a target: every setting on the Sound page that a route can move has a green frame](docs/kerf-pick.png)
 
-- **Choose a target by touch.** Tap a route's target, which reads **Pick** while it is empty. Kerf opens the Sound page and frames every setting that a route can move. Tap one, or open another page and tap one there. You can also slide from the page's name onto the setting. Kerf returns to your route with the target selected. **Cancel**, in place of the name, returns without a change.
+- **Choose a target by touch.** Tap a route's target, which reads **Pick** while it is empty. Kerf opens the Sound page, puts **Pick a target** in the top row, frames every setting that a route can move and dims the rest. Tap one, or open another page and tap one there. You can also slide from the page's name onto the setting. Kerf returns to your route with the target selected. **Cancel**, in place of the name, returns without a change.
 - **Choose by encoder.** Turn K2 or K5 through all 43 targets, including pitch and master pan. You can also drag on the target.
 - **Set depth.** A negative depth reverses the movement. Zero removes the route from processing and keeps its assignment. Amounts sent to a shared target add together. K6 on **Macros** scales all eight depths at once.
 
@@ -153,11 +153,11 @@ Choose among 17 sources. Velocity, key, pressure, Wheel and a random value per a
 
 ### Encoders
 
-**Every setting stands over its knob.** The panel has six columns, at the same places as the six readouts under it, and K1 to K6 run from left to right. Settings that make one shape share a wider picture: the stages of an envelope, or cutoff and resonance. The readouts already name each setting and show its value, so the panel draws only what it does. The routes are the exception, because all eight are shown and only two are on the knobs.
+**Every setting stands over its knob.** The panel has six columns, at the same places as the six readouts under it, and K1 to K6 run from left to right. Settings that make one shape share a wider picture: the stages of an envelope, or cutoff and resonance. The readouts already name each setting and show its value, so the panel draws only what it does. A thin grey line shows a setting that another one holds back, such as the warp of an oscillator whose Amount is 0%, or the voices of a stack that is off. It moves with its knob, so you can see what you are about to bring in. The routes are the exception, because all eight are shown and only two are on the knobs.
 
 ![The Tuning page, set to a major triad](docs/kerf-tuning.png)
 
-The four views after Play are **Osc**, **Filter**, **Env** and **Matrix**. Each contains six pages. The big knob visits them in the order below. Existing host page numbers are preserved. The Sound page has the knob order of 0.6.8.
+The four views after Play are **Osc**, **Filter**, **Env** and **Matrix**. Each contains six pages. The big knob visits them in the order below. Existing host page numbers are preserved. The Sound page has the knob order of 0.6.8. On Sound, Drive and Filter env, the cutoff and resonance knobs turn the filter that the panel shows, A or B.
 
 | View | Page | K1 | K2 | K3 | K4 | K5 | K6 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -194,7 +194,7 @@ The four views after Play are **Osc**, **Filter**, **Env** and **Matrix**. Each 
 | --- | --- |
 | Osc 1 / Osc 2 | Tap to cycle the base wave, or drag to step through the waves. At 100% Morph, tap to cycle the target instead. Push the big knob to switch oscillators without changing the sound. Turn it to step through waveforms. |
 | Detune | Drag to move oscillator 2 away from oscillator 1. The silver wave runs ahead of the green one or falls behind it. |
-| Cutoff and Resonance | Drag across the graph for cutoff and up for resonance. Tap LP, BP, HP or NT for low-pass, band-pass, high-pass or notch. When either filter uses another model, the names of filters A and B take their place. Tap one to open its page. |
+| Cutoff and Resonance | Drag across the graph for cutoff and up for resonance. Tap LP, BP, HP or NT for low-pass, band-pass, high-pass or notch. When either filter uses another model, the names of filters A and B take their place. Tap one to see that filter here and move it with the same finger. K4 and K5 follow. |
 | Level | Drag to change output gain. The thin line marks 0 dB. |
 
 Read the front edge of each graph. The lines behind an oscillator show its way to the morph target, and those behind the filter repeat its shape for depth. The round handle shows base cutoff and resonance before modulation. The graphs illustrate settings, so the display stays still when no controls change. Smaller host canvases show the filter and, where there is room, the two oscillators.
@@ -205,9 +205,12 @@ Read the front edge of each graph. The lines behind an oscillator show its way t
 
 Tap **Osc**, **Filter**, **Env** or **Matrix**, then a page on the row below it. The 24 pages reach all 118 parameters. Kerf asks the host to select the page for K1–K6 when you tap it or return to the track. If you changed the encoder page separately, tap the page again to bring it back. Older DriftOS builds may require switching to **Play** and back. Turn the big knob to browse one page per detent. Press it or tap **Play** to return to the performance view and the Sound page. Opening the panel on **Play** selects that page too. From Play, the view you used last opens on the page you left.
 
-- A finger in a column turns the knob under it. Drag right or up to increase a value. The first four pixels of motion determine the direction. The control stays selected if your finger crosses another column.
+- A finger in a column turns the knob under it. The edge of the picture lights up, with a short line over the knob that you hold. Drag right or up to increase a value. The first four pixels of motion determine the direction. The control stays selected if your finger crosses another column.
+- Where one touch sets two values, the round cursor comes to your finger and stays there. That goes for cutoff and resonance, for detune and blend on the Unison pages, and for decay and amount on Filter env. Zero is easy to find in the middle of an amount that goes both ways.
+- Whatever else you can take hold of stays under the finger too: faders, the white dots and the depth of a route. If the finger runs past the end, the handle waits there until it comes back. Any other drag takes 160 pixels for the whole range.
+- **SHIFT + tap** on a readout resets that setting in DriftOS. Kerf answers with a plain value, such as 0, 100%, 1.00 kHz or 5 ms, whatever the sound started from.
 - For **fine adjustment**, start a continuous drag, then move 36 pixels away from that line. While **Fine** is visible, the same travel makes one eighth of the change. Return to the original line for normal speed.
-- Tap a setting with a list of choices to cycle through them, or drag to step through them. Interval controls move in semitones.
+- Tap a setting with a list of choices to cycle through them, or drag to step through them. A tap may slide by up to 23 pixels here, because a finger on the SP-16's screen rarely lifts where it landed. Interval controls move in semitones.
 - Picking a page leaves the sound untouched. Edits to the sound mark the plug-in state for the host to save.
 
 The space between the boxes is transparent, so the host's own page shows through and the panel follows its theme. The keys have the grey of DriftOS's SP-16 CLASSIC theme. The UI thread paints only changed regions between full page transitions. The [Kerf wordmark](docs/kerf-logo.svg) ([large](docs/kerf-artwork.png)) and the contour lines behind the pictures come from [the artwork tool](tools/bake-panel-art.cpp). The module stores the wordmark as RGB565 and the contours as a small height map. Graphs are drawn directly into the host canvas.
@@ -257,7 +260,7 @@ The counts cover complete CLAP process calls with events, using GCC 11.4 and `qe
 
 Every reference audio hash and all 19 preset fingerprints matched. All 139,988 calls in the established suite and 42,294 in the factory suite used fewer instructions than in 0.6.8. The suites overlap. Compared with the earlier development build, 38 calls in the established suite cost up to three extra instructions. Of the warp and shape calls, 3,942 and 695 respectively cost more, with maximum increases of 51 and 68 instructions.
 
-**Panel redraw cost.** The panel over the knobs draws more than the one before it. Under Cortex-A9 QEMU a full redraw of Play takes 4.29 million guest instructions, against 1.19 million before. Turning a page averages 2.74 million (0.82 million before) and takes at most 4.17 million. Moving Cutoff on Play takes 1.17 million (0.24 million before), and a call with nothing to draw takes about 3,000. All of this runs on the UI thread. The audio path is the same: across seven suites, all 700 workload audio hashes and the instruction counts of all 388,824 calls match the preceding panel build. These suites overlap. The counts do not predict hardware timing.
+**Panel redraw cost.** The panel over the knobs draws more than the one before it. Under Cortex-A9 QEMU a full redraw of Play takes 4.29 million guest instructions, against 1.19 million before. Turning a page averages 2.82 million (0.82 million before) and takes at most 4.17 million. Moving Cutoff on Play takes 1.17 million (0.24 million before), a drag on the Unison picture 3.30 million per redraw, and a call with nothing to draw about 3,000. All of this runs on the UI thread. The audio path is the same: across seven suites, all 700 workload audio hashes and the instruction counts of all 388,824 calls match the preceding panel build. These suites overlap. The counts do not predict hardware timing.
 
 **Factory banks.** Against the preceding 0.7.0 panel build, adding Prism and Plus preserved the audio hashes of all 530 workloads and the instruction count of every one of the 274,524 calls across the five suites. This includes the 19 original presets. Kerf expands the new settings on the main thread when loading a sound. In a separate eight-note test with 64-frame calls, Prism averaged 54,844 to 119,754 instructions per call depending on the patch. Tideglass peaked at 125,904. Original Square Bass averaged 3,832 on the same test.
 
@@ -337,7 +340,7 @@ The L1 model uses separate 32 KiB four-way caches with 32-byte lines. The table 
 | 0.7.0 before stereo | `381806419ddac27dace00e2a989c17e1577e7efc76d2e67762d6f7e2bf9389b8` |
 | 0.7.0 stereo before the panel redesign | `a55c9b9ceff8c9dc729902329c923f914ab73d790278a807375200fab4b33144` |
 | 0.7.0 cubist panel | `fef3ce1d7ef1902bf81745053a9a98e6bfb882acba85fdc5e714ffdfd16696a5` |
-| 0.7.0 panel over the knobs | `8a70a63044648be4c6691a5a36fcd6dff471ec07e30a621af77563e1212cc369` |
+| 0.7.0 panel over the knobs | `ec809a5ccc321957a498eabfa05fcba17d647baf5ae98e0b9f61146ac367016a` |
 
 The separate voice benchmark returns `0661c22c`, `2f269262` and `738c3908` after 1, 32 and 200 blocks. The ARM plug-in test checks all nineteen preset fingerprints. Desktop and unit tests cover block splits, output bounds, note ends, automation, live preset changes and state recall.
 

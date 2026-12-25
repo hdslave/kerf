@@ -10,7 +10,9 @@ A monophonic subtractive synthesizer for the SP-16 (CLAP id com.hdslave.kerf).
   Every setting stands over its knob. The six columns run from left to right
   like K1 to K6 under the screen. Settings that make one shape share a wider
   picture, such as the stages of an envelope or cutoff and resonance.
-  A finger in a column turns the knob under it.
+  A finger in a column turns the knob under it, and the edge of the picture
+  lights up. A thin grey line shows a setting that another one holds back,
+  such as a warp whose Amount is 0%. It moves with its knob all the same.
 
   PLAY
   Tap an oscillator to cycle the base wave, or drag to step through them. At
@@ -21,8 +23,9 @@ A monophonic subtractive synthesizer for the SP-16 (CLAP id com.hdslave.kerf).
 
   Drag across the filter for cutoff and up for resonance. Tap LP, BP, HP or NT
   for low-pass, band-pass, high-pass or notch. When either filter uses another
-  model, the names of filters A and B take their place. Tap one to open its
-  page. Drag on Detune or Level to change it.
+  model, the names of filters A and B take their place. Tap one to see that
+  filter here and move it. K4 and K5 follow. Drag on Detune or Level to
+  change it.
 
   OSC, FILTER, ENV AND MATRIX
   Tap a view in the top row and a page below it, or turn the big knob to go
@@ -36,6 +39,9 @@ A monophonic subtractive synthesizer for the SP-16 (CLAP id com.hdslave.kerf).
   Drag a value right or up to raise it. To make finer changes, start your drag
   and move off its line until FINE lights up. Travel along the original direction
   now has one eighth the effect. Tap a choice to cycle it or drag to step.
+  Faders, white dots and round cursors stay under your finger, and wait at
+  the end for one that runs past it. In DriftOS, SHIFT + tap on a readout
+  resets it to a plain value such as 0, 100% or 1.00 kHz.
 
           K1        K2         K3       K4       K5         K6
   Sound   Osc 1     Osc 2      Detune   Cutoff   Resonance  Level
@@ -63,8 +69,9 @@ A monophonic subtractive synthesizer for the SP-16 (CLAP id com.hdslave.kerf).
   hear the noise.
 
   UNISON AND FILTERS
-  Start on Square Bass. On Unison 1 choose five voices with K1. K2 sets
-  detune, K3 blends in the stack and K4 spreads it in stereo. K5 sets
+  Start on Square Bass. On Unison 1 choose five voices with K1, or tap the
+  ladder over it. K2 sets detune and K3 blends in the stack. One finger does
+  both on the picture over them. K4 spreads the voices in stereo. K5 sets
   starting phase spread and K6 pans. Unison 2 works the same way.
   With Voices Off you have one oscillator. The sub stays single.
 
@@ -81,7 +88,8 @@ A monophonic subtractive synthesizer for the SP-16 (CLAP id com.hdslave.kerf).
   All eight routes are on the screen. Mod 1+2 through Mod 7+8 put two of them
   on the knobs. K1, K2 and K3 set the source, target and signed depth of the
   left route, and K4, K5 and K6 those of the right one. Try Env 2, Cutoff and
-  +28%. Tap PICK, then tap a framed setting on any page. You can also slide
+  +28%. Tap PICK. The top row then says PICK A TARGET. Tap a framed setting
+  on any page. You can also slide
   from the page's name onto the setting. CANCEL returns without a change.
   Turn K2 or K5 for the full list, including pitch and master pan.
 
