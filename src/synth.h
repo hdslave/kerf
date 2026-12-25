@@ -182,6 +182,7 @@ class SynthScreen
     enum class Axis { Pending, Horizontal, Vertical, Pad };
     bool differs(Panel panel, const View& a, const View& b) const;
     void draw(Canvas& c, Panel panel, const View& v);
+    void clearGaps(Canvas& c) const;
     void shadeForPick(Canvas& c, const Rect& cell, int slot, int span) const;
     Rect content() const;
     Rect padArea(int slot) const;

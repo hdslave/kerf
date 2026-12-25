@@ -213,6 +213,17 @@ struct WarpVoice
     }
 };
 
+// The pulse width mixFrom takes from one value of the pulse ramp.
+__attribute__((always_inline)) inline uint32_t pulsePhase(float value)
+{
+    float pw = Sources::pulseWidth(value);
+    if (pw < 0.05f)
+        pw = 0.05f;
+    else if (pw > 0.95f)
+        pw = 0.95f;
+    return phaseOf(pw);
+}
+
 // Returns the wave index used by the feature mixer. Call again after changing the shape, morph or base.
 int prepareShape(WarpOsc& osc, int base);
 void renderLayer(WarpOsc& w, uint32_t phase, uint32_t step, uint32_t pw, const float* mod, float* out,

@@ -321,17 +321,6 @@ KERF_INLINE void stepSources(Frame& f, Sources& sources)
         f.pw = Sources::pulseWidth(sources.pulse.next());
 }
 
-// The pulse width mixFrom takes from one value of the pulse ramp.
-KERF_INLINE uint32_t pulsePhase(float value)
-{
-    float pw = Sources::pulseWidth(value);
-    if (pw < 0.05f)
-        pw = 0.05f;
-    else if (pw > 0.95f)
-        pw = 0.95f;
-    return phaseOf(pw);
-}
-
 // sampleVoiceWarped's voice for a run, with the oscillators already rendered (unscaled) into u1 and u2. The voice
 // cannot end inside a run, so the end-of-note reset is not needed here. Moving: from sample `first` on, each sample
 // steps the ramps and takes its mix coefficients first, as the sample loop does; a moving pulse width reached the

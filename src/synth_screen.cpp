@@ -232,6 +232,20 @@ uint32_t distant(uint32_t ink, int layer, int layers)
     return shade(shade(ink, 0xff66718a, 256 * layer / layers), 0xff07080d, 90 + 110 * layer / layers);
 }
 
+// Two cycles of one oscillator. Only FM hears the other one.
+void preview(WarpOsc* pair, int a, int b, float pulse, int which, float* out, int count)
+{
+    WarpOsc& osc = pair[which];
+    if (osc.mode == kWarpFm || count < 8)
+    {
+        previewOscillators(pair, a, b, pulse, which, out, count);
+        return;
+    }
+    const uint32_t width = pulsePhase(pulse), step = uint32_t((1ull << 33) / count);
+    tuneWarp(osc, prepareShape(osc, which ? b : a), step, width);
+    renderLayer(osc, 0, step, width, nullptr, out, count, nullptr);
+}
+
 // One oscillator through its whole morph, from the base wave in front to the target at the back. The slice that
 // sounds is lit, over the others. Nearer slices hide farther ones.
 void waveStack(Canvas& c, Rect g, WarpOsc* pair, int a, int b, float pulse, int which, uint32_t ink)
@@ -252,7 +266,7 @@ void waveStack(Canvas& c, Rect g, WarpOsc* pair, int a, int b, float pulse, int 
     for (int layer = 0; layer < slices; ++layer)
     {
         pair[which].morph = layer == lit ? morph : float(layer) / back;
-        previewOscillators(pair, a, b, pulse, which, points, width);
+        preview(pair, a, b, pulse, which, points, width);
         const float middle = bottom - height * .5f - layer * dy;
         auto* line = layer == lit ? sounding : y;
         for (int i = 0; i < width; ++i)
@@ -367,13 +381,19 @@ void plot(const Cell& p, Rect g, float reach, uint32_t ink, F f, unsigned light 
 
 void axis(const Cell& p, Rect g) { p.c.fill({g.x, g.y + g.h / 2, g.w, 1}, kGrid); }
 
-float triangle(float phase) { return 4.f * std::abs(phase - std::floor(phase) - .5f) - 1.f; }
+// The unit's C library makes a call of floor.
+float whole(float v)
+{
+    const float near = float(int(v));
+    return near > v ? near - 1.f : near;
+}
+float triangle(float phase) { return 4.f * std::abs(phase - whole(phase) - .5f) - 1.f; }
 
 float lfoWave(int shape, float phase)
 {
     // The sample-and-hold example is fixed so opening a page never advances the synth RNG.
     constexpr float example[] = {-.4f, .9f, .2f, -.8f, .65f, -.2f, .4f};
-    const float whole = std::floor(phase), t = phase - whole;
+    const float cycle = whole(phase), t = phase - cycle;
     switch (shape)
     {
     case 0: return std::sin(kTurn * t);
@@ -381,7 +401,7 @@ float lfoWave(int shape, float phase)
     case 2: return 2.f * t - 1.f;
     case 3: return t < .5f ? 1.f : -1.f;
     case 4: return 1.f - 2.f * t;
-    default: return example[int(whole) % 7];
+    default: return example[int(cycle) % 7];
     }
 }
 
@@ -392,7 +412,7 @@ void sourceWave(const Cell& p, SynthParam level, float* out, int n)
     {
         WarpOsc pair[2]{};
         readPair(pair, p.values);
-        previewOscillators(pair, int(p.get(kOsc1)), int(p.get(kOsc2)), p.get(kPulse), level == kMix2, out, n);
+        preview(pair, int(p.get(kOsc1)), int(p.get(kOsc2)), p.get(kPulse), level == kMix2, out, n);
         return;
     }
     const int shape = int(p.get(kSubShape));
@@ -400,7 +420,7 @@ void sourceWave(const Cell& p, SynthParam level, float* out, int n)
     uint32_t noise = 0x2f6b1d35;
     for (int i = 0; i < n; ++i)
     {
-        const float t = std::fmod(2.f * i / n, 1.f);
+        const float cycles = 2.f * i / n, t = cycles - whole(cycles);
         if (level == kNoise)
         {
             if (i % 3 == 0)
@@ -437,7 +457,7 @@ void silent(const Cell& p, Rect g) { p.c.stroke(float(g.x), p.middle(), float(g.
 // A pulse, as the mean over each column, so that its edges move by less than one.
 float pulseMean(float t, float step, float width)
 {
-    auto high = [&](float at) { const float whole = std::floor(at); return whole * width + std::min(at - whole, width); };
+    auto high = [&](float at) { const float cycles = whole(at); return cycles * width + std::min(at - cycles, width); };
     return 2.f * (high(t + step) - high(t)) / step - 1.f;
 }
 
@@ -456,16 +476,16 @@ void level(const Cell& p, SynthParam id)
 {
     const Rect g = p.graph();
     const float now = p.get(id), reach = (g.h * .5f - 4.f) * now, middle = g.y + g.h * .5f;
-    float points[kMaxTrace];
-    sourceWave(p, id, points, g.w);
-    for (int i = 0; i < g.w; ++i)
-        points[i] = middle - std::clamp(points[i], -1.f, 1.f) * reach * .92f;
     axis(p, g);
     if (now == 0.f)
     {
         silent(p, g);
         return;
     }
+    float points[kMaxTrace];
+    sourceWave(p, id, points, g.w);
+    for (int i = 0; i < g.w; ++i)
+        points[i] = middle - std::clamp(points[i], -1.f, 1.f) * reach * .92f;
     limits(p, g, reach);
     glow(p.c, g.x, points, g.w, p.ink);
 }
@@ -480,7 +500,7 @@ void single(const Cell& p, SynthParam id, bool target)
     pair[second].morph = target;
     const Rect g = p.graph();
     float points[kMaxTrace];
-    previewOscillators(pair, int(p.get(kOsc1)), int(p.get(kOsc2)), p.get(kPulse), second, points, g.w);
+    preview(pair, int(p.get(kOsc1)), int(p.get(kOsc2)), p.get(kPulse), second, points, g.w);
     for (int i = 0; i < g.w; ++i)
         points[i] = p.middle() - std::clamp(points[i], -1.f, 1.f) * std::min(46.f, g.h * .5f - 4.f);
     axis(p, g);
@@ -496,7 +516,7 @@ void warped(const Cell& p, bool second)
     float plain[kMaxTrace], points[kMaxTrace];
     const float reach = std::min(62.f, g.h * .5f - 4.f);
     auto run = [&](float* out) {
-        previewOscillators(pair, int(p.get(kOsc1)), int(p.get(kOsc2)), p.get(kPulse), second, out, g.w);
+        preview(pair, int(p.get(kOsc1)), int(p.get(kOsc2)), p.get(kPulse), second, out, g.w);
         for (int i = 0; i < g.w; ++i)
             out[i] = p.middle() - std::clamp(out[i], -1.f, 1.f) * reach;
     };
@@ -1351,6 +1371,7 @@ void SynthScreen::draw(Canvas& c, Panel panel, const View& v)
         // The name and its light share the first column. Their plate has the colour of the host's dark pages, and
         // shows on a light one.
         const Rect plate = over(width_, 0, 1, 0, keyHeight);
+        c.clear(r);
         if (pick_)
         {
             key(c, plate, "Cancel", false);
@@ -1358,7 +1379,6 @@ void SynthScreen::draw(Canvas& c, Panel panel, const View& v)
         }
         constexpr int lampSize = 15, lampGap = 6;
         const int left = plate.x + (plate.w - panel_art::logoWidth - lampGap - lampSize) / 2;
-        c.clear(r);
         c.cell(plate, radius, kPage, kPage);
         if (panel == kBrand)
             c.image(left, (plate.h - panel_art::logoHeight) / 2, panel_art::logo, panel_art::logoCover,
@@ -1576,6 +1596,29 @@ void SynthScreen::finishPick(int dest)
     valid_ = false;
     chooseBank(home);
 }
+// The host's page shows between the cells. Each of the others paints the whole of its own rectangle.
+void SynthScreen::clearGaps(Canvas& c) const
+{
+    for (int y = 0, next = 0; y < c.height(); y = next)
+    {
+        next = c.height();
+        for (int x = 0; x < c.width();)
+        {
+            Rect right{c.width(), y, 0, 0}; // the next one in this row
+            for (int p = 0; p < kPanels; ++p)
+            {
+                const Rect& r = rect_[p];
+                if (r.empty() || p == kBanks || r.y + r.h <= y)
+                    continue;
+                next = std::min(next, r.y > y ? r.y : r.y + r.h);
+                if (r.y <= y && r.x + r.w > x && r.x < right.x)
+                    right = r;
+            }
+            c.clear({x, y, right.x - x, next - y});
+            x = right.x + right.w;
+        }
+    }
+}
 uint32_t SynthScreen::paint(Canvas& c, bool full, sixteen_screen_rect_t* dirty, uint32_t maxDirty)
 {
     synth_.screenRendered(); // from here on, a change asks for a new render
@@ -1609,9 +1652,8 @@ uint32_t SynthScreen::paint(Canvas& c, bool full, sixteen_screen_rect_t* dirty, 
     const Rect whole{0, 0, c.width(), c.height()};
     if (full)
     {
-        // The host's page shows between the cells.
         c.setClip(whole);
-        c.clear(whole);
+        clearGaps(c);
     }
     for (int p = 0; p < kPanels; ++p)
     {

@@ -67,6 +67,7 @@ class Canvas
     static Ink ink(const char* s, Face face);
 
   private:
+    void contour(const Rect& a, int ink); // adds the lines to a ground
     uint32_t* at(int x, int y) { return px_ + y * stride_ + x; }
     uint32_t* px_;
     int w_, h_, stride_;
