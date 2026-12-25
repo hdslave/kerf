@@ -6,12 +6,11 @@ Choose a preset in the host. Kerf advertises Prism and Plus as factory soundpack
 
 For a first pass, hold one key on **01 Tideglass**, **06 Switchyard** and **08 Meridian**. Listen for the second swell, the stepped gate and the widening fifth. Then try short low notes on **02 Third Rail**.
 
-On **Edit → Mod Matrix → Macros**, each pair of knobs controls one column.
+**Matrix → Macros** has one column over each knob.
 
-| Pane | Left pair | Centre pair | Right pair |
-| --- | --- | --- | --- |
-| Upper | K1 · Filter A cutoff | K3 · Macro 3 | K5 · Wheel |
-| Lower | K2 · Osc 1 stereo width | K4 · Macro 4 | K6 · Mod depth |
+| K1 | K2 | K3 | K4 | K5 | K6 |
+| --- | --- | --- | --- | --- | --- |
+| Filter A cutoff | Osc 1 stereo width | Macro 3 | Macro 4 | Wheel | Mod depth |
 
 All Prism patches use K1 and K2. K3, K4 and Wheel depend on the assignments in Mod 3+4 through Mod 7+8. Map Wheel through the host or turn K5. K6 scales every route, including the macros. Turn it down to isolate the underlying tone. Restore it to 100% to hear the full patch.
 

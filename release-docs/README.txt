@@ -6,43 +6,44 @@ A monophonic subtractive synthesizer for the SP-16 (CLAP id com.hdslave.kerf).
   Two morphing oscillators, a tunable sub and noise feed a drive stage and
   two selectable filters. Each main oscillator can play a stereo stack.
 
+  THE PANEL
+  Every setting stands over its knob. The six columns run from left to right
+  like K1 to K6 under the screen. Settings that make one shape share a wider
+  picture, such as the stages of an envelope or cutoff and resonance.
+  A finger in a column turns the knob under it.
+
   PLAY
-  Tap an oscillator to cycle its base wave. At 100% Morph, tap to cycle the
-  target. Drag the tile to adjust its mix. Push the big knob to switch
-  oscillators and turn it to change the waveform. A bright bar marks the
-  selected oscillator. Read the front edge of each graph. The thin lines
-  behind it repeat the same shape.
+  Tap an oscillator to cycle the base wave, or drag to step through them. At
+  100% Morph, tap to cycle the target. Push the big knob to switch oscillators
+  and turn it to change the waveform. A bright edge marks the selected
+  oscillator. Read the front edge of each graph. The lines behind an oscillator
+  show its way to the morph target.
 
-  Tap LP, BP, HP or NT for low-pass, band-pass, high-pass or notch. Drag across
-  the graph for cutoff and up for resonance. Drag CUT or RES for one axis.
-  Drag a point on the amp envelope or its A, D, S or R field to shape the note.
-  F ENV controls filter envelope depth. LFO controls pitch depth. LEVEL sets gain.
+  Drag across the filter for cutoff and up for resonance. Tap LP, BP, HP or NT
+  for low-pass, band-pass, high-pass or notch. When either filter uses another
+  model, the names of filters A and B take their place. Tap one to open its
+  page. Drag on Detune or Level to change it.
 
-  EDIT
-  Tap a bank or turn the big knob to reach the six controls numbered K1 to K6.
-  Kerf asks the host to match that bank on the encoders when you tap it or
-  return to the track. Tap the bank again to bring the encoders back. On older
-  DriftOS builds, switch to PLAY and back to EDIT to restore the mapping.
-  Press the big knob or tap PLAY to return to the performance view. Kerf then
-  asks the host for the SOUND encoders, as it does each time it opens on PLAY.
+  OSC, FILTER, ENV AND MATRIX
+  Tap a view in the top row and a page below it, or turn the big knob to go
+  through the pages. Each view has six. Kerf asks the host to match the page
+  on the encoders when you tap it or return to the track. Tap the page again
+  to bring the encoders back. On older DriftOS builds, switch to PLAY and back
+  to restore the mapping. Press the big knob or tap PLAY to return to the
+  performance view. Kerf then asks the host for the SOUND encoders, as it does
+  each time it opens on PLAY.
 
   Drag a value right or up to raise it. To make finer changes, start your drag
   and move off its line until FINE lights up. Travel along the original direction
   now has one eighth the effect. Tap a choice to cycle it or drag to step.
 
-  Pick a section in the top row and a page below it. Each section has six
-  pages. Each column sits above two knobs. The left knob in each pair
-  drives the upper mint pane. The right knob drives the lower amber pane.
-  K1, K3 and K5 run across the top. K2, K4 and K6 run across the bottom.
+          K1        K2         K3       K4       K5         K6
+  Sound   Osc 1     Osc 2      Detune   Cutoff   Resonance  Level
+  Tuning  Osc 2     Sub        Osc 2    Sub mix  Detune     Tuning
+          interval  interval   mix
 
-                  K1  K2             K3  K4             K5  K6
-  Sound upper     Osc 1              Osc 2              Detune
-  Sound lower     Cutoff             Resonance          Level
-  Tuning upper    Osc 2 interval     Osc 2 mix          Detune
-  Tuning lower    Sub interval       Sub mix            Tuning
-
-  SOUND
-  On OSC 1 and OSC 2, follow each pair from top to bottom.
+  OSCILLATORS
+  On OSC 1 and OSC 2, read the columns from left to right.
 
   K1  Base     Pick saw, square or triangle.
   K2  Target   Tap for sine, triangle, saw or square. Drag to blend them.
@@ -53,7 +54,7 @@ A monophonic subtractive synthesizer for the SP-16 (CLAP id com.hdslave.kerf).
 
   For a sine wave choose Sine on K2, 100% on K3 and Off on K5.
   The other warp choices are Window sync, Bend +/-, Asym +/-, Squeeze
-  and Quantize. Watch the picture on K5 as you turn K6.
+  and Quantize. Watch the picture over K5 and K6 as you turn K6.
 
   SUB + NOISE
   K1 picks a square, sine, triangle, saw or pulse sub. K2 changes the pulse
@@ -61,7 +62,7 @@ A monophonic subtractive synthesizer for the SP-16 (CLAP id com.hdslave.kerf).
   adjusts its level. K5 picks white, pink or band-pass noise. Raise K6 to
   hear the noise.
 
-  UNISON + FILTER
+  UNISON AND FILTERS
   Start on Square Bass. On Unison 1 choose five voices with K1. K2 sets
   detune, K3 blends in the stack and K4 spreads it in stereo. K5 sets
   starting phase spread and K6 pans. Unison 2 works the same way.
@@ -70,21 +71,21 @@ A monophonic subtractive synthesizer for the SP-16 (CLAP id com.hdslave.kerf).
   On Filter A, K1 chooses Classic, Ladder 12 or 24, Diode, Comb + or -,
   Formant or Phaser. K2 adds drive. K3 and K4 control cutoff and
   resonance. K5 modulates cutoff with Osc 1. K6 blends the filtered sound in.
-  For Classic, choose LP, BP, HP or NT on Mix.
+  For Classic, choose LP, BP, HP or NT over the filter or on Mix.
 
   Filter B adds a second filter with its own cutoff, resonance and drive.
   On K5 choose Serial to run A into B or Parallel to process the same
-  input twice. K6 fades from A to B. Tap the model or routing on PLAY
-  to jump to the corresponding filter when the expanded header is visible.
+  input twice. K6 fades from A to B.
 
   MOD MATRIX
-  Mod 1+2 through Mod 7+8 hold two routes each. Pick a source, target and
-  signed depth on K1/K3/K5 or K2/K4/K6. Try Env 2, Cutoff and +28%. Tap PICK
-  on a target card and tap a highlighted control on any page. You can also
-  drag from the page tab onto the control. CANCEL returns without editing.
-  Turn K3 or K4 for the full list, including pitch and master pan.
+  All eight routes are on the screen. Mod 1+2 through Mod 7+8 put two of them
+  on the knobs. K1, K2 and K3 set the source, target and signed depth of the
+  left route, and K4, K5 and K6 those of the right one. Try Env 2, Cutoff and
+  +28%. Tap PICK, then tap a framed setting on any page. You can also slide
+  from the page's name onto the setting. CANCEL returns without a change.
+  Turn K2 or K5 for the full list, including pitch and master pan.
 
-  Env 2 and Env 3 are in Envelopes. Each has delay, attack, hold, decay,
+  Env 2 and Env 3 are in Env. Each has delay, attack, hold, decay,
   sustain and release. LFO 2-4 has one waveform and rate pair per LFO.
   Macros offers four assignable sources, a mappable Wheel parameter and
   overall Mod depth. Wheel requires host mapping for a physical controller.
@@ -148,8 +149,8 @@ Factory sounds
   and its own modulation. Try Square Bass next to Plus Square Bass.
   Pick the original name when you need the lower processing cost.
 
-  Look for Prism in the host preset list for 12 new sounds. Open Edit,
-  then Mod Matrix, then Macros. K1 opens filter A and K2 widens Osc 1.
+  Look for Prism in the host preset list for 12 new sounds. Open Matrix,
+  then Macros. K1 opens filter A and K2 widens Osc 1.
   K3 and K4 vary by patch. K5 is Wheel. K6 scales the entire matrix.
   Turn K6 down to hear the underlying tone and back to 100% to restore
   the movement.

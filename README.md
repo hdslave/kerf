@@ -2,15 +2,15 @@
 
 **Downloads** · [Latest SP-16 release](https://github.com/hdslave/kerf/releases/latest). The file is `Kerf-<version>-SP-16.zip`. For 0.6.8 and earlier it is `hdslave-Kerf-<version>-SP16.zip`.
 
-**Current release 0.6.8** includes Umber Saw and Flare Saw Alt. The stereo stacks, filters, modulation matrix, new editor and 31 additional presets described here are in the 0.7.0 development build.
+**Current release 0.6.8** includes Umber Saw and Flare Saw Alt. The stereo stacks, filters, modulation matrix, new panel and 31 additional presets described here are in the 0.7.0 development build.
 
-**Try it in a minute.** Load Square Bass. Tap **Edit → Unison + Filter → Unison 1** and set K1 to **5 voices**. Widen the sound with K4. On **Filter A** choose **Ladder 24**. Open **Mod Matrix → Mod 1+2** and set K1 to **Env 2**. Tap **Pick** on K3 and tap **Cutoff**. Bring K5 up to **+28%**. Adjust the attack and decay on **Envelopes → Env 2** to hear the sweep change.
+**Try it in a minute.** Load Square Bass. Tap **Osc → Unison 1** and set K1 to **5 voices**. Widen the sound with K4. Tap **Filter → Filter A** and turn K1 to **Ladder 24**. Tap **Matrix → Mod 1+2** and set K1 to **Env 2**. Tap **Pick** over K2, then tap the framed column over **Cutoff**. Bring K3 up to **+28%**. Adjust the attack and decay on **Env → Env 2** to hear the sweep change.
 
 A monophonic subtractive synthesizer with stereo output for the Pioneer DJ TORAIZ SP-16, built to [sp16plugins](https://github.com/hdslave/sp16plugins) SPEC 0.2. The CLAP id is `com.hdslave.kerf` and the file is `Kerf.clap`. Both are permanent once a project has saved them. Kerf is a working name.
 
 It is an original instrument. It is not a model of any commercial synthesizer.
 
-![Kerf on the SP-16 plug-in canvas with Square Bass held, two square waves and the low-pass filter selected](docs/kerf-panel.png)
+![Kerf's Play view inside DriftOS with Square Bass: two square waves, detune, the low-pass filter and level, each over its own knob](docs/kerf-panel.png)
 
 ## What the core can actually do
 
@@ -92,16 +92,16 @@ The two intervals and tuning latch on the next fresh attack. For a chord change 
 
 ### Shaping the oscillators
 
-![Six controls on the Osc 1 page with a square base and a synced blend of triangle and saw](docs/kerf-oscillator.png)
+![The Osc 1 page with a square base and a synced blend of triangle and saw](docs/kerf-oscillator.png)
 
-Choose **Edit → Sound → Osc 1** or **Osc 2**. Read each pair from top to bottom, then move one column to the right.
+Choose **Osc → Osc 1** or **Osc 2**. Read the columns from left to right.
 
 1. **Base** selects saw, square or triangle.
 2. **Target** sets the other end of the morph. Tap for sine, triangle, saw or square. Drag to blend neighbouring shapes. The percentage shows your position across the whole range.
 3. **Morph** sets how much of the target you hear. For a pure sine, tap Target until it reads Sine, set Morph to 100% and switch Warp off. At 0%, changing Target leaves the sound alone.
 4. **Mix** sets the level of this oscillator. FM uses the other oscillator even if its mix is zero.
-5. **Warp** reshapes the result. Its picture shows the combined shape before the filter.
-6. **Amount** sets the depth of the selected warp.
+5. **Warp** reshapes the result.
+6. **Amount** sets the depth of the selected warp. Both share the last picture, which shows the combined shape before the filter.
 
 On **Sub + Noise**, K1 chooses square, sine, triangle, saw or pulse. K2 sets the pulse width from 12.5% to 50% and only affects Pulse. K3 tunes the sub and K4 sets its level. K5 selects white, pink or band-pass noise. Raise K6 to hear it.
 
@@ -131,18 +131,20 @@ The sub and noise each run once. The two main oscillators drive cross-modulation
 
 ### Filters
 
-**Filter A** starts in Classic. Use the Filter setting on Mix to select its low-pass, band-pass, high-pass or notch response. Other models include the two- and four-stage ladders (Ladder 12 and Ladder 24), an asymmetric Diode filter, Comb + and Comb −, Formant and a four-stage Phaser. A drive pushes the filter input. A FM uses Osc 1 to move cutoff at audio rate. A mix blends the original input with the filtered signal.
+**Filter A** starts in Classic. Use the LP, BP, HP and NT keys over the filter's picture, or the Filter setting on Mix, to select its low-pass, band-pass, high-pass or notch response. Other models include the two- and four-stage ladders (Ladder 12 and Ladder 24), an asymmetric Diode filter, Comb + and Comb −, Formant and a four-stage Phaser. A drive pushes the filter input. A FM uses Osc 1 to move cutoff at audio rate. A mix blends the original input with the filtered signal.
 
 **Filter B** starts Off. Select one of the four classic responses or seven additional models. K2 sets drive. K3 and K4 control cutoff and resonance. K5 chooses the routing. In **Serial**, B processes the output from A. In **Parallel**, both filters hear the same signal. In both cases K6 fades from the A output to the B output. Turn B mix down to zero to bypass B.
 
 ### Mod matrix
 
-![Two colour-coded routes from Env 2 to Cutoff and LFO 2 to Unison 1 width](docs/kerf-matrix.png)
+![The matrix with one route from Env 2 to Cutoff and one from LFO 2 to Unison 1 width](docs/kerf-matrix.png)
 
-Each page holds two routes. Read the upper mint row across for the first route. K1 selects its source, K3 the target and K5 the signed depth. K2, K4 and K6 control the second route on the lower amber row.
+All eight routes are on the screen at once. Each page puts two of them on the knobs: K1, K2 and K3 are the source, target and signed depth of the left route, and K4, K5 and K6 those of the right one. A green edge marks these two. Tap the source or depth of any other route to bring its page to the knobs, or drag on it to change it where it is.
 
-- **Choose a target by touch.** Tap **Pick** on K3 or K4. Tap a highlighted control on Sound, or navigate to another page and tap a highlighted control there. You can also drag from the page tab onto the control. Kerf returns to your route with the target selected. Cancel leaves the assignment intact.
-- **Choose by encoder.** Scroll K3 or K4 through all 43 targets, including pitch and master pan. You can also drag the target card. Tap its value to step to the next choice.
+![Picking a target: every setting on the Sound page that a route can move has a green frame](docs/kerf-pick.png)
+
+- **Choose a target by touch.** Tap a route's target, which reads **Pick** while it is empty. Kerf opens the Sound page and frames every setting that a route can move. Tap one, or open another page and tap one there. You can also slide from the page's name onto the setting. Kerf returns to your route with the target selected. **Cancel**, in place of the name, returns without a change.
+- **Choose by encoder.** Turn K2 or K5 through all 43 targets, including pitch and master pan. You can also drag on the target.
 - **Set depth.** A negative depth reverses the movement. Zero removes the route from processing and keeps its assignment. Amounts sent to a shared target add together. K6 on **Macros** scales all eight depths at once.
 
 Choose among 17 sources. Velocity, key, pressure, Wheel and a random value per attack join the amp and filter envelopes, two more envelopes, four LFOs and four macros. Wheel is a mappable parameter on **Macros**. Kerf accepts CLAP note expressions for pitch bend and pressure and does not directly consume MIDI CC1.
@@ -151,71 +153,70 @@ Choose among 17 sources. Velocity, key, pressure, Wheel and a random value per a
 
 ### Encoders
 
-**Three columns, two knobs each.** The left knob under a column controls its upper pane. The right knob controls its lower pane. The graphic and K number sit on the same side as their knob. Mint marks K1, K3 and K5 on top. Amber marks K2, K4 and K6 below. On Sound, K1 and K2 control Osc 1 and Cutoff. On Tuning they control the Osc 2 and Sub intervals.
+**Every setting stands over its knob.** The panel has six columns, at the same places as the six readouts under it, and K1 to K6 run from left to right. Settings that make one shape share a wider picture: the stages of an envelope, or cutoff and resonance. The readouts already name each setting and show its value, so the panel draws only what it does. The routes are the exception, because all eight are shown and only two are on the knobs.
 
-![The three vertical pairs on Tuning](docs/kerf-tuning.png)
+![The Tuning page, set to a major triad](docs/kerf-tuning.png)
 
-The four sections are **Sound**, **Unison + Filter**, **Envelopes** and **Mod Matrix**. Each contains six pages. The big knob visits them in the order below. Existing host page numbers are preserved.
+The four views after Play are **Osc**, **Filter**, **Env** and **Matrix**. Each contains six pages. The big knob visits them in the order below. Existing host page numbers are preserved. The Sound page has the knob order of 0.6.8.
 
-| Page | K1 upper | K2 lower | K3 upper | K4 lower | K5 upper | K6 lower |
-| --- | --- | --- | --- | --- | --- | --- |
-| Sound | Osc 1 | Cutoff | Osc 2 | Resonance | Detune | Level |
-| Osc 1 | Base | Target | Morph | Mix | Warp | Amount |
-| Osc 2 | Base | Target | Morph | Mix | Warp | Amount |
-| Sub + Noise | Sub shape | Sub width | Sub tune | Sub mix | Colour | Noise mix |
-| Mix | Osc 1 mix | Osc 2 mix | Sub mix | Noise mix | Drive | Filter |
-| Tuning | Osc 2 tune | Sub tune | Osc 2 mix | Sub mix | Detune | Tuning |
-| Unison 1 | Voices | Detune | Blend | Width | Phase | Pan |
-| Unison 2 | Voices | Detune | Blend | Width | Phase | Pan |
-| Filter A | A type | A drive | Cutoff | Resonance | A FM | A mix |
-| Filter B | B type | B drive | B cutoff | B resonance | Routing | B mix |
-| Drive | Curve | Drive | Cutoff | Resonance | Sub mix | Level |
-| Dynamics | Input trim | Velocity to cutoff | Cutoff | Filter env | Drive | Level |
-| Trigger | Pitch start | Pitch decay | Osc 2 phase | Trigger | Glide | Attack |
-| Amp Env | Attack | Decay | Sustain | Release | Filter env | Key track |
-| Filter Env | Filter decay | Filter env | Cutoff | Resonance | LFO phase | Note blend |
-| LFO 1 | LFO rate | LFO sync | LFO pitch | LFO filter | Glide | Width |
-| Env 2 | Delay | Attack | Hold | Decay | Sustain | Release |
-| Env 3 | Delay | Attack | Hold | Decay | Sustain | Release |
-| LFO 2–4 | LFO 2 wave | Rate 2 | LFO 3 wave | Rate 3 | LFO 4 wave | Rate 4 |
-| Macros | Macro 1 | Macro 2 | Macro 3 | Macro 4 | Wheel | Mod depth |
-| Mod 1+2 | Source 1 | Source 2 | Target 1 | Target 2 | Depth 1 | Depth 2 |
-| Mod 3+4 | Source 3 | Source 4 | Target 3 | Target 4 | Depth 3 | Depth 4 |
-| Mod 5+6 | Source 5 | Source 6 | Target 5 | Target 6 | Depth 5 | Depth 6 |
-| Mod 7+8 | Source 7 | Source 8 | Target 7 | Target 8 | Depth 7 | Depth 8 |
+| View | Page | K1 | K2 | K3 | K4 | K5 | K6 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Osc | Osc 1 | Base | Target | Morph | Mix | Warp | Amount |
+| | Unison 1 | Voices | Detune | Blend | Width | Phase | Pan |
+| | Osc 2 | Base | Target | Morph | Mix | Warp | Amount |
+| | Unison 2 | Voices | Detune | Blend | Width | Phase | Pan |
+| | Sub + Noise | Sub shape | Sub width | Sub tune | Sub mix | Colour | Noise mix |
+| | Tuning | Osc 2 tune | Sub tune | Osc 2 mix | Sub mix | Detune | Tuning |
+| Filter | Filter A | A type | A drive | Cutoff | Resonance | A FM | A mix |
+| | Filter B | B type | B drive | B cutoff | B resonance | Routing | B mix |
+| | Drive | Curve | Drive | Cutoff | Resonance | Sub mix | Level |
+| | Dynamics | Input trim | Velocity to cutoff | Cutoff | Filter env | Drive | Level |
+| | Mix | Osc 1 mix | Osc 2 mix | Sub mix | Noise mix | Drive | Filter |
+| | Sound | Osc 1 | Osc 2 | Detune | Cutoff | Resonance | Level |
+| Env | Amp env | Attack | Decay | Sustain | Release | Filter env | Key track |
+| | Filter env | Filter decay | Filter env | Cutoff | Resonance | LFO phase | Note blend |
+| | Env 2 | Delay | Attack | Hold | Decay | Sustain | Release |
+| | Env 3 | Delay | Attack | Hold | Decay | Sustain | Release |
+| | LFO 1 | LFO rate | LFO sync | LFO pitch | LFO filter | Glide | Width |
+| | Trigger | Pitch start | Pitch decay | Osc 2 phase | Trigger | Glide | Attack |
+| Matrix | Mod 1+2 | Source 1 | Target 1 | Depth 1 | Source 2 | Target 2 | Depth 2 |
+| | Mod 3+4 | Source 3 | Target 3 | Depth 3 | Source 4 | Target 4 | Depth 4 |
+| | Mod 5+6 | Source 5 | Target 5 | Depth 5 | Source 6 | Target 6 | Depth 6 |
+| | Mod 7+8 | Source 7 | Target 7 | Depth 7 | Source 8 | Target 8 | Depth 8 |
+| | Macros | Macro 1 | Macro 2 | Macro 3 | Macro 4 | Wheel | Mod depth |
+| | LFO 2–4 | LFO 2 wave | Rate 2 | LFO 3 wave | Rate 3 | LFO 4 wave | Rate 4 |
 
 ### Playing from the panel
 
-**Play** keeps the two oscillators, filter and amp envelope within reach on the 780 × 285 screen. A bright bar above OSC 1 or OSC 2 shows which oscillator the big knob controls. The voice diamond stays lit through the release.
+**Play** shows the Sound page at full height. It keeps the two oscillators, detune, the filter and the level within reach on the 780 × 285 screen. A bright edge around an oscillator shows which one the big knob controls. The light beside the name stays lit through the release.
 
-| Control | Gesture |
+| Column | Gesture |
 | --- | --- |
-| OSC 1 / OSC 2 | Tap to cycle the base wave. At 100% Morph, tap to cycle the target instead. Drag the tile to set its mix. Push the big knob to switch oscillators without changing the sound. Turn it to step through waveforms. |
-| Filter | Tap LP, BP, HP or NT for low-pass, band-pass, high-pass or notch. When the expanded filter header appears, tap the model to open Filter A or the routing label to open Filter B. Drag across the graph for cutoff and up for resonance. Drag CUT or RES below the graph to change just that axis. |
-| Amp envelope | Drag a point or its A, D, S or R field. The stage stays under your control until you lift your finger. |
-| F ENV / LFO | Drag to set filter envelope depth or LFO pitch depth. |
-| Level | Drag to change output gain. The strip shows the gain setting. |
+| Osc 1 / Osc 2 | Tap to cycle the base wave, or drag to step through the waves. At 100% Morph, tap to cycle the target instead. Push the big knob to switch oscillators without changing the sound. Turn it to step through waveforms. |
+| Detune | Drag to move oscillator 2 away from oscillator 1. The silver wave runs ahead of the green one or falls behind it. |
+| Cutoff and Resonance | Drag across the graph for cutoff and up for resonance. Tap LP, BP, HP or NT for low-pass, band-pass, high-pass or notch. When either filter uses another model, the names of filters A and B take their place. Tap one to open its page. |
+| Level | Drag to change output gain. The thin line marks 0 dB. |
 
-Read the front edge of each graph. The fine lines behind it repeat the same shape for depth. The amber diamond on the filter pad shows base cutoff and resonance before modulation. The envelope diamonds are drag handles. The graphs illustrate settings, so the display stays still when no controls change. Smaller host canvases prioritize the filter pad and oscillator tiles.
+Read the front edge of each graph. The lines behind an oscillator show its way to the morph target, and those behind the filter repeat its shape for depth. The round handle shows base cutoff and resonance before modulation. The graphs illustrate settings, so the display stays still when no controls change. Smaller host canvases show the filter and, where there is room, the two oscillators.
 
 ### Editing by touch
 
-![Kerf Edit view with the six Sound controls](docs/kerf-editor.png)
+![The Filter A page with Ladder 24](docs/kerf-editor.png)
 
-Tap **Edit** to reach all 118 parameters. Choose a section on the top row and a page on the row below it. Each of the 24 pages lines up six controls with K1–K6. Kerf asks the host to select that bank for K1–K6 when you tap it or return to the track. If you changed the encoder page separately, tap the bank again to bring it back. Older DriftOS builds may require switching to **Play** and back to **Edit**. Turn the big knob to browse one bank per detent. Press it or tap **Play** to return to the performance view and the Sound bank. Opening the panel on **Play** selects that bank too.
+Tap **Osc**, **Filter**, **Env** or **Matrix**, then a page on the row below it. The 24 pages reach all 118 parameters. Kerf asks the host to select the page for K1–K6 when you tap it or return to the track. If you changed the encoder page separately, tap the page again to bring it back. Older DriftOS builds may require switching to **Play** and back. Turn the big knob to browse one page per detent. Press it or tap **Play** to return to the performance view and the Sound page. Opening the panel on **Play** selects that page too. From Play, the view you used last opens on the page you left.
 
-- Drag right or up to increase a value. The first four pixels of motion determine the direction. The control stays selected if your finger crosses another field.
-- For **fine adjustment**, start a continuous drag, then move 36 pixels away from that line. While FINE is visible, the same travel makes one eighth of the change. Return to the original line for normal speed.
-- Tap an enumerated setting to cycle through its choices, or drag to step through them. Interval controls move in semitones.
-- Picking a bank leaves the sound untouched. Edits to the sound mark the plug-in state for the host to save.
+- A finger in a column turns the knob under it. Drag right or up to increase a value. The first four pixels of motion determine the direction. The control stays selected if your finger crosses another column.
+- For **fine adjustment**, start a continuous drag, then move 36 pixels away from that line. While **Fine** is visible, the same travel makes one eighth of the change. Return to the original line for normal speed.
+- Tap a setting with a list of choices to cycle through them, or drag to step through them. Interval controls move in semitones.
+- Picking a page leaves the sound untouched. Edits to the sound mark the plug-in state for the host to save.
 
-The UI thread paints only changed regions between full page transitions. The [Kerf mark](docs/kerf-logo.svg), [folded ribbon](docs/kerf-artwork.png) and dial caps are drawn at four times their display size by [the artwork tool](tools/bake-panel-art.cpp) and stored in the module as RGB565. Narrow layouts crop the ribbon and keep the lettering at its original size. Graphs and knob positions are drawn directly into the host canvas.
+The space between the boxes is transparent, so the host's own page shows through and the panel follows its theme. The keys have the grey of DriftOS's SP-16 CLASSIC theme. The UI thread paints only changed regions between full page transitions. The [Kerf wordmark](docs/kerf-logo.svg) ([large](docs/kerf-artwork.png)) and the contour lines behind the pictures come from [the artwork tool](tools/bake-panel-art.cpp). The module stores the wordmark as RGB565 and the contours as a small height map. Graphs are drawn directly into the host canvas.
 
 ### Presets
 
 Kerf has **50 factory sounds**. In the DriftOS preset list, look for **Prism** for 12 new instruments or **Plus** for stereo variations on each of the 19 originals. Load the unprefixed name to get the original sound and processing cost. The original keys, values and order are unchanged.
 
-**Start with Prism 01 Tideglass.** Hold a note and open **Edit → Mod Matrix → Macros**. Turn K1 for cutoff and K2 for stereo width. Add the octave with K3 and bring up the phaser with K4. K5 is Wheel. Turn K6 down to hear the patch without the eight matrix routes. K1 and K2 have the same jobs across Prism.
+**Start with Prism 01 Tideglass.** Hold a note and open **Matrix → Macros**. Turn K1 for cutoff and K2 for stereo width. Add the octave with K3 and bring up the phaser with K4. K5 is Wheel. Turn K6 down to hear the patch without the eight matrix routes. K1 and K2 have the same jobs across Prism.
 
 The [factory guide](docs/presets.md) lists the stacks, filters, routing and playing tips for all 31 additions. Factory patches live inside Kerf. Each load sets all 118 controls, so switching back to an original clears the stereo and modulation settings.
 
@@ -256,7 +257,7 @@ The counts cover complete CLAP process calls with events, using GCC 11.4 and `qe
 
 Every reference audio hash and all 19 preset fingerprints matched. All 139,988 calls in the established suite and 42,294 in the factory suite used fewer instructions than in 0.6.8. The suites overlap. Compared with the earlier development build, 38 calls in the established suite cost up to three extra instructions. Of the warp and shape calls, 3,942 and 695 respectively cost more, with maximum increases of 51 and 68 instructions.
 
-**Panel redraw cost.** Under Cortex-A9 QEMU the redesigned panel used 38.3% fewer guest instructions for full redraws and 41.4% fewer for redraws after a horizontal gesture, summed over 24 Edit pages, two Play settings and one target picker. Each gesture started on the first Edit control or on the Play filter pad. The picker ignored the gesture. Idle counts matched. Against the preceding paired editor, all 274,524 measured audio calls across five suites had identical instruction counts, and all 530 workload audio hashes matched. These suites overlap. The counts do not predict hardware timing.
+**Panel redraw cost.** The panel over the knobs draws more than the one before it. Under Cortex-A9 QEMU a full redraw of Play takes 4.29 million guest instructions, against 1.19 million before. Turning a page averages 2.74 million (0.82 million before) and takes at most 4.17 million. Moving Cutoff on Play takes 1.17 million (0.24 million before), and a call with nothing to draw takes about 3,000. All of this runs on the UI thread. The audio path is the same: across seven suites, all 700 workload audio hashes and the instruction counts of all 388,824 calls match the preceding panel build. These suites overlap. The counts do not predict hardware timing.
 
 **Factory banks.** Against the preceding 0.7.0 panel build, adding Prism and Plus preserved the audio hashes of all 530 workloads and the instruction count of every one of the 274,524 calls across the five suites. This includes the 19 original presets. Kerf expands the new settings on the main thread when loading a sound. In a separate eight-note test with 64-frame calls, Prism averaged 54,844 to 119,754 instructions per call depending on the patch. Tideglass peaked at 125,904. Original Square Bass averaged 3,832 on the same test.
 
@@ -336,6 +337,7 @@ The L1 model uses separate 32 KiB four-way caches with 32-byte lines. The table 
 | 0.7.0 before stereo | `381806419ddac27dace00e2a989c17e1577e7efc76d2e67762d6f7e2bf9389b8` |
 | 0.7.0 stereo before the panel redesign | `a55c9b9ceff8c9dc729902329c923f914ab73d790278a807375200fab4b33144` |
 | 0.7.0 cubist panel | `fef3ce1d7ef1902bf81745053a9a98e6bfb882acba85fdc5e714ffdfd16696a5` |
+| 0.7.0 panel over the knobs | `8a70a63044648be4c6691a5a36fcd6dff471ec07e30a621af77563e1212cc369` |
 
 The separate voice benchmark returns `0661c22c`, `2f269262` and `738c3908` after 1, 32 and 200 blocks. The ARM plug-in test checks all nineteen preset fingerprints. Desktop and unit tests cover block splits, output bounds, note ends, automation, live preset changes and state recall.
 
@@ -381,4 +383,4 @@ The design leaves out hard sync, unison stacks, a wavetable and changes to the a
 
 ## Licence
 
-Kerf's code is MIT licensed. The panel uses a small rasterized subset of Inter SemiBold under the SIL Open Font License 1.1. `release-docs/LICENSES.txt` includes its license and the notices for the code, CLAP headers and `sixteen/screen.h`. Maintainers can regenerate the glyphs with `tools/bake-panel-font.cpp` and FreeType and the header artwork with `tools/bake-panel-art.cpp` and an SVG-enabled build of Cairo. Neither library is required by the plug-in.
+Kerf's code is MIT licensed. The panel uses a small rasterized subset of Inter SemiBold under the SIL Open Font License 1.1. `release-docs/LICENSES.txt` includes its license and the notices for the code, CLAP headers and `sixteen/screen.h`. Maintainers can regenerate the glyphs with `tools/bake-panel-font.cpp` and FreeType and the wordmark and contour lines with `tools/bake-panel-art.cpp` and an SVG-enabled build of Cairo. Neither library is required by the plug-in.
