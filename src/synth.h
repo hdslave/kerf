@@ -162,6 +162,7 @@ class SynthScreen
     bool selectorTurn(int32_t delta);
     bool selectorPush();
     bool showsFilterB() const { return filterB_; }
+    void checkFilters(); // after another sound, which may have only the classic filter, and no tabs
 
     static const sixteen_plugin_screen_t kVersion2;
     static const sixteen_plugin_screen_v1_t kVersion1;
@@ -233,6 +234,7 @@ class Synth final : public PluginBase
     bool onActivate(double sampleRate) override;
     void onReset() override;
     void endScreenGesture() override { screen_.close(); }
+    void onPatch() override { screen_.checkFilters(); }
     clap_process_status onProcess(const clap_process_t* p) override;
     const void* onExtension(const char* id) override;
     void onParamChanged(uint32_t index, double value) override;

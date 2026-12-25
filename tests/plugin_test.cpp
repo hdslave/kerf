@@ -589,6 +589,7 @@ void checkHeldBack()
 void checkFinger()
 {
     Panel c;
+    int taps = 0;
     auto touch = [&](int phase, int x, int y) { c.screen->touch(c.p, phase, x, y); };
     for (int bank = -1; bank < 24; ++bank)
     {
@@ -637,6 +638,7 @@ void checkFinger()
             });
             if (! tapped || pad)
                 continue;
+            ++taps;
             for (auto slide : {std::pair{0, -20}, {17, 9}, {-22, 5}})
             {
                 touch(SIXTEEN_TOUCH_DOWN, x, y);
@@ -648,6 +650,18 @@ void checkFinger()
             }
         }
     }
+    check(taps == 34, "and every list has been tapped");
+    // A finger goes from the pad to its edge between two renders.
+    c.show(-1);
+    for (int x : {520, 391})
+    {
+        touch(SIXTEEN_TOUCH_DOWN, x, 138);
+        c.render(false);
+    }
+    const auto held = c.pixels;
+    c.render(true);
+    check(held == c.pixels, "the edge of a pad repaints under a finger");
+    touch(SIXTEEN_TOUCH_UP, 391, 138);
     // A fader and a handle stay under the finger.
     auto drag = [&](int bank, int k, int dx, int up) {
         c.show(bank);
@@ -902,12 +916,19 @@ void checkResets()
         check(ins.value(id) == value, "and so does an old project's");
 }
 
-// A change of any setting, on the page or not, repaints all that shows it.
-void checkDependencies(bool filterB)
+// A change of any setting, on the page or not, repaints all that shows it. A plain sound shows less of the others.
+void checkDependencies(bool filterB, bool plain = false, int fm = 0)
 {
     Panel c;
     if (filterB)
         c.showFilterB();
+    if (fm)
+        c.set(fm == 1 ? kOsc1Warp : kOsc2Warp, kWarpFm);
+    if (plain)
+        for (auto [id, value] : {std::pair<clap_id, double>{kOsc1Shape, 1}, {kOsc2Shape, 1}, {kOsc1Morph, 0}, {kOsc2Morph, 0},
+                                 {kOsc1Warp, 0}, {kOsc2Warp, 0}, {kFilterA, 0}, {kFilterB, 0}, {kUni1Count, 1}, {kUni2Count, 1},
+                                 {kSubShape, 0}, {kFilterEnv, 0}, {kPitchStart, 0}, {kLfoPitch, 0}, {kLfoFilter, 0}})
+            c.set(id, value);
     for (int bank = -1; bank < 24; ++bank)
     {
         if (filterB && ! Panel::showsEither(bank))
@@ -930,6 +951,29 @@ void checkDependencies(bool filterB)
             c.set(id, old);
         }
     }
+}
+
+// The selector may turn the wave that a finger holds. The host sees one gesture after the other.
+void checkHeldWave()
+{
+    Panel c;
+    c.touch(SIXTEEN_TOUCH_DOWN, encoders[0], cellsY);
+    c.touch(SIXTEEN_TOUCH_MOVE, encoders[0], cellsY - 30);
+    check(c.ins.value(kOsc1) == 1, "a finger turns the wave");
+    check(c.screen->selector_turn(c.p, 1) && c.ins.value(kOsc1) == 2, "and the selector turns it on");
+    c.touch(SIXTEEN_TOUCH_MOVE, encoders[0], cellsY + 30);
+    c.touch(SIXTEEN_TOUCH_UP, encoders[0], cellsY + 30);
+    check(c.ins.value(kOsc1) == 2, "which lets go of the finger");
+    std::vector<int> seen;
+    const clap_output_events_t out{&seen, [](const clap_output_events_t* list, const clap_event_header_t* e) {
+        static_cast<std::vector<int>*>(list->ctx)->push_back(e->type);
+        return true;
+    }};
+    c.ins.params()->flush(c.p, nullptr, &out);
+    const std::vector<int> once{CLAP_EVENT_PARAM_GESTURE_BEGIN, CLAP_EVENT_PARAM_VALUE, CLAP_EVENT_PARAM_GESTURE_END};
+    std::vector<int> twice = once;
+    twice.insert(twice.end(), once.begin(), once.end());
+    check(seen == twice, "one gesture after the other");
 }
 
 // Exercise both host screen versions through the module, including host-visible edit gestures.
@@ -1073,6 +1117,9 @@ void checkScreen()
     verify(16, 1);
     down(encoders[4], viewsY); // Env opens on the amp envelope
     check(panelHost.page == 2, "a view suggests its first page");
+    panelHost.page = 5;
+    down(encoders[4], viewsY);
+    check(panelHost.page == 2, "and again when it is tapped again");
     verify(16, 1);
     Event halves[4]{{0, kAttack, .5}, {0, kDecay, .5}, {0, kSustain, .5}, {0, kRelease, .5}};
     events.queue.clear();
@@ -1366,6 +1413,9 @@ void checkScreen()
         if (route % 2)
         {
             down(encoders[2], viewsY);
+            down(encoders[3], tabsY + 6);
+            up(encoders[3] + 2, tabsY + 22);
+            check(ins.value(dest) == was, "a tap on a page may slide into its cells");
             down(encoders[3], tabsY);
             move(encoders[3] + 2, cellsY);
             up(encoders[3] + 2, cellsY);
@@ -1489,8 +1539,9 @@ void checkScreen()
     int changes = panelHost.changes;
     const double kept[] = {ins.value(kCutoff), ins.value(kResonance)};
     check(shows(kCutoff, kResonance), "filter A at first");
+    panelHost.page = 5;
     down(430, filterTabs);
-    check(panelHost.changes == changes, "its tab changes nothing");
+    check(panelHost.changes == changes && panelHost.page == 0, "its tab brings the encoders and no more");
     verify(16, 0);
     panelHost.page = 5;
     down(tabB, filterTabs);
@@ -1529,9 +1580,11 @@ void checkScreen()
     apply(kFilterA, 0);
     render(false);
     check(shows(kBCutoff, kBRes), "it stays while it has a type");
-    apply(kFilterB, 0); // another sound, with the classic filter alone
+    panelHost.page = 5;
+    apply(kFilterB, 0); // the classic filter alone
     render(false);
     check(shows(kCutoff, kResonance) && panelHost.changes == ++changes, "the window goes back to the only filter");
+    check(panelHost.page == 5, "and leaves the host on its page");
     check(! screen->touch(p, SIXTEEN_TOUCH_UP, 520, 138), "and lets go of the finger");
     render(false);
     verify(16, 0);
@@ -1543,6 +1596,18 @@ void checkScreen()
     check(shows(kBCutoff, kBRes), "a closed screen keeps it");
     open(0);
     check(shows(kBCutoff, kBRes) && panelHost.changes == changes, "and opens with it");
+    screen->on_close(p);
+    panelHost.page = 5;
+    ins.preset("square-bass"); // the classic filter alone
+    check(shows(kCutoff, kResonance) && panelHost.changes == ++changes && panelHost.page == 5,
+          "the encoders of a closed screen turn the filter that sounds");
+    open(0);
+    render(false);
+    check(shows(kCutoff, kResonance) && panelHost.changes == changes, "and so does its window");
+    apply(kFilterB, 6);
+    render(false);
+    down(tabB, filterTabs);
+    check(shows(kBCutoff, kBRes) && panelHost.changes == ++changes, "filter B before the panel shrinks");
     screen->on_close(p);
     panelHost.page = 5;
     screen->on_open(p, 380, 190);
@@ -2297,6 +2362,10 @@ int main(int argc, char** argv)
     checkResets();
     checkDependencies(false);
     checkDependencies(true);
+    checkDependencies(false, true);
+    checkDependencies(false, false, 1);
+    checkDependencies(false, false, 2);
+    checkHeldWave();
     checkScreen();
     checkControlSpans();
     checkArticulation();

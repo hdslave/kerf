@@ -103,6 +103,7 @@ void PluginBase::setAllFromMain(const double* values)
             changed |= 1u << (i / 6);
     }
     editsPending_.fetch_or(changed, std::memory_order_release);
+    onPatch();
     screenChanged();
 }
 

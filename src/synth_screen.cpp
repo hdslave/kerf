@@ -34,6 +34,7 @@ constexpr Bank banks[] = {
 };
 static_assert(std::size(banks) == kSynthBanks);
 constexpr int columns = 6;
+constexpr int slide = 24; // the way of a tap on the unit's panel, which is 5 to 15 pixels and at times more
 constexpr const char* views[] = {"Play", "Osc", "Filter", "Env", "Matrix"};
 constexpr int viewCount = std::size(views);
 static_assert((viewCount - 1) * columns == kSynthBanks && viewCount + 1 == columns);
@@ -710,7 +711,7 @@ void stages(const Cell& p, int width, int slot, SynthParam first, int count, int
     c.under(left, points, n, p.r.y + 8, floor + 14, p.ink, 0xff5d687e, 96);
     c.curve(left, points, n, .8f, kFaint);
     for (int i = 0; i < count; ++i)
-        glow(c, at.from[i], points + at.from[i] - left, at.to[i] - at.from[i] + 1, p.ink);
+        glow(c, at.from[i], points + at.from[i] - left, std::min(at.to[i] + 1, left + n) - at.from[i], p.ink);
     for (int i = 0; i < count; ++i)
     {
         const bool on = i == held;
@@ -1112,8 +1113,8 @@ struct Inputs
         for (const auto p : list)
             add(p);
     }
-    // One oscillator, with what it hears of the other.
-    void addOsc(bool second, const double* values)
+    // One oscillator, with what it hears of the other. A cell may show its target before any of it sounds.
+    void addOsc(bool second, const double* values, bool target = false)
     {
         auto get = [&](SynthParam p) { return values[synthIndex(p)]; };
         const bool fm = get(second ? kOsc2Warp : kOsc1Warp) == kWarpFm;
@@ -1122,7 +1123,7 @@ struct Inputs
         add(second ? kOsc2 : kOsc1);
         if (fm)
             add(second ? kOsc1 : kOsc2);
-        if (fm || get(second ? kOsc2 : kOsc1) == 1. || get(second ? kOsc2Morph : kOsc1Morph))
+        if (fm || target || get(second ? kOsc2 : kOsc1) == 1. || get(second ? kOsc2Morph : kOsc1Morph))
             add(kPulse);
     }
 
@@ -1248,7 +1249,11 @@ void SynthScreen::showFilter(bool second)
     endDrag();
     filterB_ = second;
     synth_.pagesChanged();
-    synth_.suggestPage(pageOf(bank_));
+}
+void SynthScreen::checkFilters()
+{
+    if (! twoFilters())
+        showFilter(false);
 }
 
 // The encoder under a point of the cells.
@@ -1265,7 +1270,8 @@ int SynthScreen::slotAt(int x, int y) const
 bool SynthScreen::differs(Panel panel, const View& a, const View& b) const
 {
     auto changed = [&](SynthParam id) {
-        return a.get(id) != b.get(id) || (a.drag == id) != (b.drag == id) || (a.drag == id && a.fine != b.fine);
+        return a.get(id) != b.get(id) || (a.drag == id) != (b.drag == id) ||
+               (a.drag == id && (a.fine != b.fine || a.pad != b.pad));
     };
     const int page = pageOf(a.bank);
     if (panel == kVoice)
@@ -1297,7 +1303,8 @@ bool SynthScreen::differs(Panel panel, const View& a, const View& b) const
     switch (kind)
     {
     case Slices: case Base: case Target: case Warped:
-        in.addOsc(id == kOsc2 || (id >= kOsc2Warp && id <= kOsc2WarpAmount) || id == kOsc2Shape || id == kOsc2Morph, a.v);
+        in.addOsc(id == kOsc2 || (id >= kOsc2Warp && id <= kOsc2WarpAmount) || id == kOsc2Shape || id == kOsc2Morph, a.v,
+                  kind == Slices || kind == Target);
         break;
     case Level:
         if (id == kMix1 || id == kMix2)
@@ -1582,8 +1589,7 @@ uint32_t SynthScreen::paint(Canvas& c, bool full, sixteen_screen_rect_t* dirty, 
     }
     if (c.width() != width_ || c.height() != height_)
         open(c.width(), c.height());
-    if (filterB_ && !twoFilters())
-        showFilter(false); // another sound has only the classic filter, and no tabs
+    checkFilters();
     View now{};
     now.bank = bank_;
     now.filterB = filterB_;
@@ -1650,6 +1656,8 @@ bool SynthScreen::begin(int x, int y)
 {
     using G = PluginBase::Gesture;
     opened_ = false;
+    lastX_ = x;
+    lastY_ = y;
     if (rect_[kViews].contains(x, y))
     {
         // A view opens on the page it was last left on when that is the latest one, else on its first.
@@ -1658,6 +1666,8 @@ bool SynthScreen::begin(int x, int y)
             return true;
         if (view != viewOf(bank_))
             chooseBank(view == 0 ? -1 : view == viewOf(lastBank_) ? lastBank_ : (view - 1) * columns);
+        else // the host may have gone to another
+            synth_.suggestPage(pageOf(bank_));
         opened_ = pick_ != 0;
         return true;
     }
@@ -1672,8 +1682,6 @@ bool SynthScreen::begin(int x, int y)
         pickTarget(x, y);
         return true;
     }
-    lastX_ = x;
-    lastY_ = y;
     axis_ = Axis::Pending;
     started_ = false;
     if (const Rect bar = rect_[kModes]; bar.contains(x, y))
@@ -1684,7 +1692,10 @@ bool SynthScreen::begin(int x, int y)
         if (page)
             chooseBank(bankOf(14 + tab));
         else if (two)
+        {
             showFilter(tab);
+            synth_.suggestPage(pageOf(bank_));
+        }
         else if (tab != synth_.value(synthIndex(kMode)))
             edit(kMode, tab, G::Single);
         return true;
@@ -1789,9 +1800,8 @@ void SynthScreen::move(int x, int y)
     const int step = (param.flags & CLAP_PARAM_IS_ENUM) && param.max < 16 ? 24 : 8;
     if (axis_ == Axis::Pending)
     {
-        // A tap slides on the unit's panel, by 5 to 15 pixels and at times by more. Where one does something, only a
-        // longer way is a drag: the first step of a list, or the start of a range.
-        constexpr int wobble = 4, slide = 24;
+        // Where a tap does something, only a longer way is a drag: the first step of a list, or the start of a range.
+        constexpr int wobble = 4;
         const int dx = x - lastX_, up = lastY_ - y, far = std::max(std::abs(dx), std::abs(up));
         const bool waits = taps(drag_);
         if (far < (waits ? slide : wobble))
@@ -1908,7 +1918,7 @@ bool SynthScreen::touch(int32_t phase, int32_t x, int32_t y)
         if (phase == SIXTEEN_TOUCH_UP)
         {
             opened_ = false;
-            if (content().contains(x, y))
+            if (content().contains(x, y) && std::max(std::abs(x - lastX_), std::abs(y - lastY_)) >= slide)
                 pickTarget(x, y);
         }
         return true;
@@ -1931,6 +1941,11 @@ bool SynthScreen::selectorTurn(int32_t delta)
         return true;
     }
     const bool first = selected_ == kOsc1;
+    const auto turn = [&](SynthParam id, double next) {
+        if (drag_ == id) // one gesture at a time
+            endDrag();
+        edit(id, next, PluginBase::Gesture::Single);
+    };
     if (synth_.value(synthIndex(first ? kOsc1Morph : kOsc2Morph)) == 1.)
     {
         const auto id = first ? kOsc1Shape : kOsc2Shape;
@@ -1939,14 +1954,14 @@ bool SynthScreen::selectorTurn(int32_t delta)
         const double next = std::clamp(anchor + delta, 0., 3.) / 3.;
         if (next == now)
             return false;
-        edit(id, next, PluginBase::Gesture::Single);
+        turn(id, next);
         return true;
     }
     const double now = synth_.value(synthIndex(selected_));
     const double next = std::clamp(now + delta, 0., 2.);
     if (next == now)
         return false;
-    edit(selected_, next, PluginBase::Gesture::Single);
+    turn(selected_, next);
     return true;
 }
 

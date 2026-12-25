@@ -118,6 +118,7 @@ class PluginBase
     virtual bool onActivate(double sampleRate) { return true; }      // [main]
     virtual void onReset() {}                                        // [audio]
     virtual void endScreenGesture() {}                                // [main] before replacing a patch
+    virtual void onPatch() {}                                        // [main] after it
     virtual clap_process_status onProcess(const clap_process_t* p) = 0; // [audio]
     virtual const void* onExtension(const char* id) { return nullptr; }
     // A parameter's value changed (from the host or the main thread). [audio], or [main] while not active.
