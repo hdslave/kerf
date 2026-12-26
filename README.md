@@ -203,7 +203,7 @@ Read the front edge of each graph. The lines behind an oscillator show its way t
 
 ![The Filter A page with Ladder 24](docs/kerf-editor.png)
 
-Tap **Osc**, **Filter**, **Env** or **Matrix**, then a page on the row below it. The 24 pages reach all 118 parameters. Kerf asks the host to select the page for K1–K6 when you tap it or return to the track. If you changed the encoder page separately, tap the page again to bring it back. Older DriftOS builds may require switching to **Play** and back. Turn the big knob to browse one page per detent. Press it or tap **Play** to return to the performance view and the Sound page. Opening the panel on **Play** selects that page too. From Play, the view you used last opens on the page you left.
+Tap **Osc**, **Filter**, **Env** or **Matrix**, then a page on the row below it. The 24 pages reach all 118 parameters. Kerf asks the host to select the page for K1–K6 when you tap it or return to the track. If you changed the encoder page separately, tap the page or the view again to bring it back. Older DriftOS builds may require switching to **Play** and back. Turn the big knob to browse one page per detent. Press it or tap **Play** to return to the performance view and the Sound page. Opening the panel on **Play** selects that page too. From Play, the view you used last opens on the page you left.
 
 - A finger in a column turns the knob under it. The edge of the picture lights up, with a short line over the knob that you hold. Drag right or up to increase a value. The first four pixels of motion determine the direction. The control stays selected if your finger crosses another column.
 - Where one touch sets two values, the round cursor comes to your finger and stays there. That goes for cutoff and resonance, for detune and blend on the Unison pages, and for decay and amount on Filter env. Zero is easy to find in the middle of an amount that goes both ways.
@@ -260,7 +260,17 @@ The counts cover complete CLAP process calls with events, using GCC 11.4 and `qe
 
 Every reference audio hash and all 19 preset fingerprints matched. All 139,988 calls in the established suite and 42,294 in the factory suite used fewer instructions than in 0.6.8. The suites overlap. Compared with the earlier development build, 38 calls in the established suite cost up to three extra instructions. Of the warp and shape calls, 3,942 and 695 respectively cost more, with maximum increases of 51 and 68 instructions.
 
-**Panel redraw cost.** The panel over the knobs draws more than the one before it. Under Cortex-A9 QEMU a full redraw of Play takes 4.29 million guest instructions, against 1.19 million before. Turning a page averages 2.82 million (0.82 million before) and takes at most 4.17 million. Moving Cutoff on Play takes 1.17 million (0.24 million before), a drag on the Unison picture 3.30 million per redraw, and a call with nothing to draw about 3,000. All of this runs on the UI thread. The audio path is the same: across seven suites, all 700 workload audio hashes and the instruction counts of all 388,824 calls match the preceding panel build. These suites overlap. The counts do not predict hardware timing.
+**Panel redraw cost.** The panel over the knobs draws more than the cubist one. Apart from corrected repaints, the current build draws the same pictures as the first one with about 36% fewer instructions. These are guest instructions under Cortex-A9 QEMU, in millions:
+
+| Redraw | Cubist panel | Over the knobs, first build | Now |
+| --- | ---: | ---: | ---: |
+| All of Play | 1.19 | 4.29 | 2.86 |
+| Turning a page, mean of 24 | 0.82 | 2.82 | 1.79 |
+| Turning a page, highest | | 4.17 | 2.83 |
+| Cutoff on Play | 0.24 | 1.17 | 0.88 |
+| A drag on the Unison picture | | 3.30 | 1.82 |
+
+A call with nothing to draw takes about 3,000. All of this runs on the UI thread. The audio path is the same: across seven suites, all 700 workload audio hashes and the instruction counts of all 388,824 calls of the first build match the cubist panel's build. These suites overlap. The audio functions of the current build compile to the same instructions as the first build's, and the ARM plug-in test returns the same 19 preset fingerprints. The counts do not predict hardware timing.
 
 **Factory banks.** Against the preceding 0.7.0 panel build, adding Prism and Plus preserved the audio hashes of all 530 workloads and the instruction count of every one of the 274,524 calls across the five suites. This includes the 19 original presets. Kerf expands the new settings on the main thread when loading a sound. In a separate eight-note test with 64-frame calls, Prism averaged 54,844 to 119,754 instructions per call depending on the patch. Tideglass peaked at 125,904. Original Square Bass averaged 3,832 on the same test.
 
@@ -341,6 +351,7 @@ The L1 model uses separate 32 KiB four-way caches with 32-byte lines. The table 
 | 0.7.0 stereo before the panel redesign | `a55c9b9ceff8c9dc729902329c923f914ab73d790278a807375200fab4b33144` |
 | 0.7.0 cubist panel | `fef3ce1d7ef1902bf81745053a9a98e6bfb882acba85fdc5e714ffdfd16696a5` |
 | 0.7.0 panel over the knobs | `ec809a5ccc321957a498eabfa05fcba17d647baf5ae98e0b9f61146ac367016a` |
+| 0.7.0 panel over the knobs, faster drawing | `e8b48f067aebb027292a5a2744ad99eb45e4d08e2415d0539b2f204cffa9b381` |
 
 The separate voice benchmark returns `0661c22c`, `2f269262` and `738c3908` after 1, 32 and 200 blocks. The ARM plug-in test checks all nineteen preset fingerprints. Desktop and unit tests cover block splits, output bounds, note ends, automation, live preset changes and state recall.
 
@@ -372,7 +383,7 @@ docker run --rm -v "$PWD":/work -w /work --user "$(id -u):$(id -g)" \
 sp16plugins-check --zip build-unit/Kerf-<version>-SP-16.zip
 ```
 
-`sp16plugins-check 0.2.0` reports 33 passed and 0 failed on the desktop build. The combined `--unit` check under `qemu-arm -cpu cortex-a9` reports 42 passed and 0 failed, including bit-identical audio across block sizes 1, 37, random and 1..64 against blocks of 64, and `--elf-only` reports 9 passed and 0 failed. The engine test reports the same: scalar and NEON, bit for bit, on this machine and on the emulated Cortex-A9.
+`sp16plugins-check 0.2.0` reports 35 passed and 0 failed on the desktop build. The combined `--unit` check under `qemu-arm -cpu cortex-a9` reports 42 passed and 0 failed, including bit-identical audio across block sizes 1, 37, random and 1..64 against blocks of 64, and `--elf-only` reports 9 passed and 0 failed. The engine test reports the same: scalar and NEON, bit for bit, on this machine and on the emulated Cortex-A9.
 
 The newest glibc symbol the unit binary needs is `GLIBC_2.4`. It exports only `clap_entry` and links only `libc`, `libm` and the dynamic linker.
 
