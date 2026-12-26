@@ -354,7 +354,7 @@ struct Cell
     const double* values;
     float get(SynthParam id) const { return float(values[synthIndex(id)]); }
     // Where a line may run. The ends keep off the border.
-    Rect graph() const { return {r.x + 9, r.y + 12, r.w - 18, r.h - 24}; }
+    Rect graph() const { return {r.x + 9, r.y + 12, std::min(r.w - 18, kMaxTrace), r.h - 24}; }
     float middle() const { return r.y + r.h * .5f; }
 };
 
@@ -371,6 +371,7 @@ void plot(const Cell& p, Rect g, float reach, uint32_t ink, F f, unsigned light 
 {
     float points[kMaxTrace];
     const float middle = g.y + g.h * .5f;
+    g.w = std::min(g.w, kMaxTrace);
     for (int i = 0; i < g.w; ++i)
         points[i] = middle - reach * f(i / float(g.w));
     if (light)
@@ -466,6 +467,7 @@ template <class F>
 void ghost(const Cell& p, Rect g, float reach, F f)
 {
     float points[kMaxTrace];
+    g.w = std::min(g.w, kMaxTrace);
     for (int i = 0; i < g.w; ++i)
         points[i] = p.middle() - reach * f(i / float(g.w));
     p.c.curve(g.x, points, g.w, .8f, kGhost);
@@ -730,7 +732,7 @@ void stages(const Cell& p, int width, int slot, SynthParam first, int count, int
     }
     c.under(left, points, n, p.r.y + 8, floor + 14, p.ink, 0xff5d687e, 96);
     c.curve(left, points, n, .8f, kFaint);
-    for (int i = 0; i < count; ++i)
+    for (int i = 0; i < count && at.from[i] < left + n; ++i)
         glow(c, at.from[i], points + at.from[i] - left, std::min(at.to[i] + 1, left + n) - at.from[i], p.ink);
     for (int i = 0; i < count; ++i)
     {

@@ -384,6 +384,7 @@ bool sharePad(clap_id a, clap_id b)
 struct Panel
 {
     static constexpr int w = 780, h = 285;
+    int width = w;
     Instance ins;
     const clap_plugin_t* p = ins.p;
     const sixteen_plugin_screen_t* screen =
@@ -404,6 +405,15 @@ struct Panel
         render(true);
     }
     ~Panel() { screen->on_close(p); }
+    void reopen(int to)
+    {
+        screen->on_close(p);
+        width = to;
+        pixels.assign(size_t(to) * h, 0xdeadbeef);
+        surface.pixels = pixels.data();
+        surface.width = surface.stride = uint16_t(to);
+        screen->on_open(p, uint32_t(to), h);
+    }
     uint32_t render(bool full) { return screen->render(p, &surface, full, dirty, 16); }
     void touch(int phase, int x, int y) { screen->touch(p, phase, x, y); }
     // Filter B in the window of the pages that show either one.
@@ -427,7 +437,8 @@ struct Panel
     // Play, or a page by its place in the views.
     void show(int bank)
     {
-        for (auto at : {std::pair{encoders[1 + (bank + 6) / 6], viewsY}, {encoders[(bank + 6) % 6], tabsY}})
+        const auto column = [&](int i) { return encoders[i] * width / w; };
+        for (auto at : {std::pair{column(1 + (bank + 6) / 6), viewsY}, {column((bank + 6) % 6), tabsY}})
             for (int phase : {SIXTEEN_TOUCH_DOWN, SIXTEEN_TOUCH_UP})
                 if (bank >= 0 || at.second == viewsY)
                     screen->touch(p, phase, at.first, at.second);
@@ -1020,6 +1031,25 @@ void checkEdges()
     c.render(false);
     check(c.pixels != coarse, "a fine depth says so");
     c.touch(SIXTEEN_TOUCH_UP, encoders[5] + 10, rowY[2] - 40);
+}
+
+// A curve has room for 800 columns, whatever the canvas has. The tests with memory checks see any more.
+void checkWide()
+{
+    for (int width : {960, 1610, 2400, 4800})
+    {
+        Panel c;
+        c.reopen(width);
+        for (double sweep : {.6, 0.}) // without one, its page shows what it would do
+        {
+            c.set(kFilterEnv, sweep);
+            for (int bank = -1; bank < 24; ++bank)
+            {
+                c.show(bank);
+                check(c.render(true) == 1 && c.dirty[0].width == uint32_t(width), "a wide canvas");
+            }
+        }
+    }
 }
 
 // What the host changes while nobody looks, or before the plug-in runs, has to reach the panel too.
@@ -2467,6 +2497,7 @@ int main(int argc, char** argv)
     checkHeldWave();
     checkEdges();
     checkUnseen();
+    checkWide();
     checkScreen();
     checkControlSpans();
     checkArticulation();
