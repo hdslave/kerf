@@ -161,7 +161,7 @@ void center(Canvas& c, const Rect& r, int y, const char* s, Canvas::Face f, uint
 // A cell, or a key of the host's kind.
 void ground(Canvas& c, Rect r, uint32_t edge = kEdge)
 {
-    c.cell(r, radius, 0xff12171a, 0xff0a0d0f, 13);
+    c.cell(r, radius, 0xff12171a, 0xff0a0d0f, true);
     c.rim(r, radius, edge);
 }
 void key(Canvas& c, Rect r, const char* text, bool lit)

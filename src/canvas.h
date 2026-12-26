@@ -40,7 +40,7 @@ class Canvas
     void clear(const Rect& r) { fill(r, 0); }
     // The ground of a cell, from its top edge to the bottom, with faint contour lines. The page shows around its corners,
     // and whatever is drawn later keeps to the part that the cell covers.
-    void cell(const Rect& r, int radius, uint32_t top, uint32_t bottom, int contours = 0);
+    void cell(const Rect& r, int radius, uint32_t top, uint32_t bottom, bool contours = false);
     // Opaque or translucent, with a vertical gradient.
     void round(const Rect& r, int radius, uint32_t top, uint32_t bottom, unsigned alpha = 256);
     // A one-pixel border.
@@ -67,7 +67,7 @@ class Canvas
     static Ink ink(const char* s, Face face);
 
   private:
-    void contour(const Rect& a, int ink); // adds the lines to a ground
+    void contour(const Rect& a); // adds the lines to a ground
     uint32_t* at(int x, int y) { return px_ + y * stride_ + x; }
     uint32_t* px_;
     int w_, h_, stride_;

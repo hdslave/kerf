@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <type_traits>
 #if defined(__ARM_NEON) && ! defined(KERF_SCALAR_PANEL)
 #define KERF_NEON_PANEL 1
 #include <arm_neon.h>
@@ -64,14 +65,12 @@ struct Lifts
 };
 constexpr Lifts lifts;
 
-#if ! KERF_NEON_PANEL
 // Adds light to each channel, up to full.
 inline uint32_t raise(uint32_t c, uint32_t by)
 {
     auto channel = [&](int shift) { return std::min((c >> shift & 255) + (by >> shift & 255), 255u) << shift; };
     return 0xff000000 | channel(16) | channel(8) | channel(0);
 }
-#endif
 
 // Four pixels over and over.
 void repeat(uint32_t* out, int n, const uint32_t* p)
@@ -180,96 +179,19 @@ struct Arc
     }
 };
 
-// A liquid surface lies under the page. Its height is known every eight pixels, and a contour runs wherever it crosses
-// a whole number: thin on a slope, swelling where the surface lies flat. The contours are worked out for eight rows of
-// eight pieces at a time, and a piece is a straight stretch of eight pixels.
-struct Tile
+// The light of a contour on eight pixels, four bits each.
+inline void lighten(uint32_t* out, uint32_t light)
 {
-    // 2^16 to a contour, so that the height wraps from one to the next. `half` a contour's width and the slope give
-    // the coverage.
-    alignas(8) int16_t height[8][8], across[8][8], half[8][8], slope[8][8];
-    // The lowest bit of a byte for each piece with a contour in it. Most lie between two.
-    uint64_t lit[8];
-};
-
-// `column` counts pieces. The rows `from` to `to` are of the eight from `line` * 8 on.
-void survey(Tile& out, int column, int line, int from, int to)
-{
-    using namespace panel_art;
-    const int room = liquidWidth - 1 - column, last = liquidHeight - 2;
-    const int16_t *near = liquid + std::min(line, last) * liquidWidth + column, *far = near + liquidWidth;
 #if KERF_NEON_PANEL
-    if (room >= 8 && line <= last)
-    {
-        const auto n0 = vld1q_s16(near), n1 = vld1q_s16(near + 1), f0 = vld1q_s16(far), f1 = vld1q_s16(far + 1);
-        const auto down = vsubq_s16(f0, n0), near8 = vsubq_s16(n1, n0), turn = vsubq_s16(vsubq_s16(f1, f0), near8);
-        const auto fall = vmaxq_s16(vshlq_n_s16(vabsq_s16(down), 1), vdupq_n_s16(256)), start = vshlq_n_s16(n0, 4);
-        const auto step = vreinterpretq_u16_s16(vshlq_n_s16(down, 1)); // the height wraps, so its sums have no sign
-        auto h = vmlaq_n_u16(vaddq_u16(vreinterpretq_u16_s16(start), vdupq_n_u16(0x8000)), step, uint16_t(from));
-        auto along = vmlaq_n_s16(vshlq_n_s16(near8, 3), turn, int16_t(from));
-        for (int j = from; j < to; ++j, h = vaddq_u16(h, step), along = vaddq_s16(along, turn))
-        {
-            const auto height = vreinterpretq_s16_u16(h);
-            const auto a = vshrq_n_s16(along, 2), size = vabsq_s16(a), s = vmaxq_s16(size, fall);
-            const auto half = vsraq_n_s16(vdupq_n_s16(2048), s, 1);
-            vst1q_s16(out.height[j], height);
-            vst1q_s16(out.across[j], a);
-            vst1q_s16(out.half[j], half);
-            vst1q_s16(out.slope[j], s);
-            // From the middle of a piece the surface runs this far to its ends.
-            const auto reach = vsraq_n_s16(vmlaq_n_s16(vaddq_s16(half, vdupq_n_s16(1)), size, 3), size, 1);
-            const auto middle = vsraq_n_s16(vmlaq_n_s16(height, a, 3), a, 1);
-            vst1_u8(reinterpret_cast<uint8_t*>(out.lit + j), vshr_n_u8(vmovn_u16(vcltq_s16(vqabsq_s16(middle), reach)), 7));
-        }
-        return;
-    }
-#endif
-    for (int j = from; j < to; ++j)
-    {
-        out.lit[j] = 0;
-        for (int i = 0; i < 8; ++i)
-        {
-            // The art ends before a very big canvas does.
-            const int ly = line > last ? 8 : j, c = std::min(i, room), next = std::min(i + 1, room);
-            const int a = ((near[next] - near[c]) * (8 - ly) + (far[next] - far[c]) * ly) >> 2, size = std::abs(a);
-            const int s = std::max(std::max(size, std::abs(far[c] - near[c]) * 2), 256), half = (s >> 1) + 2048;
-            const int h = int16_t(uint16_t((near[c] * (8 - ly) + far[c] * ly) * 2 - 0x8000));
-            out.height[j][i] = int16_t(h);
-            out.across[j][i] = int16_t(a);
-            out.half[j][i] = int16_t(half);
-            out.slope[j][i] = int16_t(s);
-            const int middle = std::abs(int(int16_t(uint16_t(h + 3 * a + (a >> 1)))));
-            out.lit[j] |= uint64_t(middle < half + 1 + 3 * size + (size >> 1)) << 8 * i;
-        }
-    }
-}
-
-int firstLit(uint64_t lit)
-{
-    const auto near = uint32_t(lit); // the unit counts the zeros of 32 bits
-    return (near ? __builtin_ctz(near) : 32 + __builtin_ctz(uint32_t(lit >> 32))) >> 3;
-}
-
-// Adds the light of a contour, `ink` at the most, to one piece.
-void lighten(uint32_t* out, int height, int across, int half, int slope, int ink)
-{
-    const int scale = int(255 * 32768.f / float(slope)); // of 2^15, to 255 where the line is full
-#if KERF_NEON_PANEL
-    alignas(8) constexpr int16_t ramp[] = {0, 1, 2, 3, 4, 5, 6, 7};
-    const auto h = vmlaq_n_s16(vdupq_n_s16(int16_t(height)), vld1q_s16(ramp), int16_t(across));
-    const auto covered = vqmovun_s16(vqdmulhq_n_s16(vqsubq_s16(vdupq_n_s16(int16_t(half)), vqabsq_s16(h)), int16_t(scale)));
-    const auto line = vshrn_n_u16(vmull_u8(covered, vdup_n_u8(uint8_t(ink))), 8);
-    auto pixel = vld4_u8(reinterpret_cast<uint8_t*>(out));
+    const auto both = vreinterpret_u8_u32(vdup_n_u32(light));
+    const auto by = vzip_u8(vand_u8(both, vdup_n_u8(15)), vshr_n_u8(both, 4)).val[0];
+    auto pixel = vld4_u8(reinterpret_cast<const uint8_t*>(out));
     for (int i = 0; i < 3; ++i)
-        pixel.val[i] = vqadd_u8(pixel.val[i], line);
+        pixel.val[i] = vqadd_u8(pixel.val[i], by);
     vst4_u8(reinterpret_cast<uint8_t*>(out), pixel);
 #else
     for (int i = 0; i < 8; ++i)
-    {
-        const int h = int16_t(uint16_t(height + across * i));
-        const int covered = (half - std::min(std::abs(h), 32767)) * scale >> 15;
-        out[i] = raise(out[i], uint32_t(std::min(std::max(covered, 0), 255) * ink >> 8) * 0x010101);
-    }
+        out[i] = raise(out[i], (light >> 4 * i & 15) * 0x010101);
 #endif
 }
 
@@ -295,52 +217,65 @@ void Canvas::fill(const Rect& r, uint32_t c, unsigned alpha)
     }
 }
 
-void Canvas::contour(const Rect& a, int ink)
+// A liquid surface lies under the page, and its contours show in the cells. Every redraw starts with them, so their
+// light is ready-made. A canvas that is larger than the art repeats it. The rows are of one line of tiles.
+void Canvas::contour(const Rect& a)
 {
-    Tile tile;
-    const int end = a.x + a.w, low = a.y + a.h;
-    for (int line = a.y >> 3; line * 8 < low; ++line)
-        for (int left = a.x & ~7; left < end; left += 64)
+    using namespace panel_art;
+    const int line = (a.y >> 3) % tilesDown * tilesAcross, first = a.y & 7, last = first + a.h, step = stride_;
+    const int begin = a.x, end = a.x + a.w;
+    for (int left = begin & ~63; left < end; left += 64)
+    {
+        const uint16_t* piece = firstPiece + line + (left >> 6) % tilesAcross;
+        const int stop = piece[1];
+        auto* corner = at(left, a.y - first);
+        if (begin <= left && left + 64 <= end && last - first == 8) // all of the tile
         {
-            const int from = std::max(a.y - line * 8, 0), to = std::min(low - line * 8, 8), pieces = (end - left + 7) >> 3;
-            const uint64_t inside = pieces < 8 ? (uint64_t(1) << 8 * pieces) - 1 : ~uint64_t(0);
-            survey(tile, left >> 3, line, from, to);
-            for (int j = from; j < to; ++j)
-                for (uint64_t lit = tile.lit[j] & inside; lit; lit &= lit - 1)
-                {
-                    const int i = firstLit(lit), x = left + i * 8, first = std::max(a.x - x, 0), last = std::min(end - x, 8);
-                    auto* out = at(x, line * 8 + j);
-                    uint32_t part[8]; // a piece that the edge cuts
-                    const bool cut = last - first < 8;
-                    if (cut)
-                        std::copy(out + first, out + last, part + first);
-                    lighten(cut ? part : out, tile.height[j][i], tile.across[j][i], tile.half[j][i], tile.slope[j][i], ink);
-                    if (cut)
-                        std::copy(part + first, part + last, out + first);
-                }
+            for (int k = piece[0]; k < stop; ++k)
+                lighten(corner + (piecePlace[k] & 7) * step + (piecePlace[k] & 0x38), pieceLight[k]);
+            continue;
         }
+        for (int k = piece[0]; k < stop; ++k)
+        {
+            const int row = piecePlace[k] & 7, x = piecePlace[k] & 0x38, from = begin - left - x, to = end - left - x;
+            if (row < first || row >= last || from >= 8 || to <= 0)
+                continue;
+            auto* out = corner + row * step + x;
+            if (from <= 0 && to >= 8)
+                lighten(out, pieceLight[k]);
+            else // an edge cuts it
+                for (int i = std::max(from, 0); i < std::min(to, 8); ++i)
+                    out[i] = raise(out[i], (pieceLight[k] >> 4 * i & 15) * 0x010101);
+        }
+    }
 }
 
-void Canvas::cell(const Rect& r, int radius, uint32_t top, uint32_t bottom, int contours)
+void Canvas::cell(const Rect& r, int radius, uint32_t top, uint32_t bottom, bool contours)
 {
     const Rect a = r.intersect(clip_);
-    const int right = r.x + r.w, end = a.x + a.w;
-    for (int y = a.y; y < a.y + a.h; ++y)
+    const int right = r.x + r.w, end = a.x + a.w, low = a.y + a.h;
+    for (int y = a.y, next; y < low; y = next) // the rows that a line of tiles has, while they are still in the cache
     {
-        const uint32_t color = between(top, bottom, y - r.y, r.h - 1);
-        auto* row = at(0, y);
-        if (top == bottom && ! contours)
-            plainSpan(row + a.x, a.w, top); // just the colour that the host's boxes have
-        else
-            ditherSpan(row + a.x, a.x, y, a.w, color);
+        next = std::min((y | 7) + 1, low);
+        for (int j = y; j < next; ++j)
+            if (top == bottom && ! contours)
+                plainSpan(at(a.x, j), a.w, top); // just the colour that the host's boxes have
+            else
+                ditherSpan(at(a.x, j), a.x, j, a.w, between(top, bottom, j - r.y, r.h - 1));
+        if (contours)
+            contour({a.x, y, a.w, next - y});
     }
-    if (contours)
-        contour(a, contours);
-    for (int y = a.y; y < a.y + a.h; ++y)
+    for (int y = a.y; y < low; ++y)
     {
-        auto* row = at(0, y);
+        const int j = std::min(y - r.y, r.y + r.h - 1 - y);
+        if (j >= radius)
+        {
+            y = r.y + r.h - 1 - radius; // on to the corners at the bottom
+            continue;
+        }
         // The page shows around the corners.
-        const Arc arc(std::min(y - r.y, r.y + r.h - 1 - y), radius);
+        auto* row = at(0, y);
+        const Arc arc(j, radius);
         for (int i = 0; i < arc.to; ++i)
         {
             const uint32_t solid = i < arc.from ? 0 : std::min(arc.at(i), 255u);
@@ -425,13 +360,18 @@ void Canvas::stroke(float x0, float y0, float x1, float y1, float radius, uint32
                         above(std::max(y0, y1) + outer) - top + 1}.intersect(clip_);
     const float vx = x1 - x0, vy = y1 - y0, length = vx * vx + vy * vy, inverse = length > 0.f ? 1.f / length : 0.f;
     const bool level = vy == 0.f; // a dot or a horizontal line: every row is the same distance away between its ends
-    // A slanted line crosses a row in a few columns. The two more leave room for the rounding.
-    const float lean = level ? 0.f : vx / vy, half = level ? 0.f : outer * std::sqrt(length) / std::fabs(vy) + 2.f;
+    // A slanted line crosses a row in a few columns. The light ends 1/256 pixel inside of `half`, and the rest of the
+    // room is for the rounding.
+    const float lean = level ? 0.f : vx / vy, wide = level ? 0.f : outer * std::sqrt(length) / std::fabs(vy);
+    const float half = wide + .02f + 1e-6f * (wide + std::fabs(vx));
     const auto weight = [&](float d) { return d < reach ? (d <= core ? 256 : coverage(outer - std::sqrt(d))) * alpha >> 8 : 0; };
     // Between the ends of an upright line every row is alike, up to `slack`: what the rounding leaves of the distance
     // along the line is lost when it is added to the one across, or both together still lie in the core.
     constexpr int widest = 32;
     uint16_t same[widest];
+#if KERF_NEON_PANEL
+    uint32_t part[widest], whole[widest]; // a weight for each channel, and the channels of a full one
+#endif
     float slack = -1.f;
     if (vx == 0.f && ! level && a.w <= widest)
     {
@@ -440,6 +380,10 @@ void Canvas::stroke(float x0, float y0, float x1, float y1, float radius, uint32
         {
             const float px = a.x + i + .5f - x0, d = px * px;
             same[i] = uint16_t(weight(d));
+#if KERF_NEON_PANEL
+            part[i] = std::min<uint32_t>(same[i], 255) * 0x01010101;
+            whole[i] = same[i] == 256 ? 0xffffff : 0;
+#endif
             if (d > core * .5f)
                 slack = std::min(slack, d * 0x1p-25f);
         }
@@ -454,9 +398,9 @@ void Canvas::stroke(float x0, float y0, float x1, float y1, float radius, uint32
             const float rest = reach - py * py;
             if (rest <= 0.f)
                 continue;
-            const float wide = std::sqrt(rest), start = std::min(x0, x1), stop = std::max(x0, x1);
-            from = std::max(from, below(start - wide - .5f));
-            to = std::min(to, above(stop + wide + .5f));
+            const float around = std::sqrt(rest), start = std::min(x0, x1), stop = std::max(x0, x1);
+            from = std::max(from, below(start - around - .5f));
+            to = std::min(to, above(stop + around + .5f));
             // Where the whole of a pixel is inside, or where the line runs straight.
             const float full = std::max(0.f, core - py * py), solid = full > 0.f ? std::sqrt(full) : 0.f;
             flat = std::max(from, above(start - solid - .5f));
@@ -467,17 +411,29 @@ void Canvas::stroke(float x0, float y0, float x1, float y1, float radius, uint32
             const float off = py - std::min(1.f, std::max(0.f, py * vy * inverse)) * vy;
             if (off * off < slack)
             {
-                for (int i = 0; i < a.w; ++i)
+                row += a.x;
+                int i = 0;
+#if KERF_NEON_PANEL
+                const auto ink = vdupq_n_u32(color);
+                for (; i + 4 <= a.w; i += 4)
+                {
+                    const auto weights = vreinterpretq_u8_u32(vld1q_u32(part + i));
+                    const auto mixed = blendFour(vld1q_u32(row + i), vreinterpretq_u8_u32(ink), weights);
+                    vst1q_u32(row + i, vbslq_u32(vld1q_u32(whole + i), ink, mixed));
+                }
+#endif
+                for (; i < a.w; ++i)
                     if (same[i])
-                        row[a.x + i] = blend(row[a.x + i], color, same[i]);
+                        row[i] = blend(row[i], color, same[i]);
                 continue;
             }
         }
         else
         {
             const auto column = [&](float v) { return int(std::min(float(a.x + a.w), std::max(float(a.x), v))); };
-            from = column(x0 + py * lean - half);
-            to = std::min(to, column(x0 + py * lean + half) + 1);
+            const float middle = x0 + py * lean - .5f; // of the line, among the middles of the pixels
+            from = column(middle - half);
+            to = std::min(to, column(middle + half) + 1);
         }
         for (int x = from; x < to; ++x)
         {
@@ -496,53 +452,175 @@ void Canvas::stroke(float x0, float y0, float x1, float y1, float radius, uint32
     }
 }
 
+namespace
+{
+// A column of a line covers the way to its neighbours: half of it on a gentle slope, all of it on an edge. In 1/256
+// pixel, as all heights here.
+int wayOver(int step, bool fine)
+{
+    const int size = std::abs(step);
+    return fine || size <= 256 ? step / 2 : size >= 1024 ? step : step * (128 + ((size - 256) * 43 >> 8)) >> 8;
+}
+
+#if KERF_NEON_PANEL
+inline int32x4_t wayOver(int32x4_t step, bool fine)
+{
+    const auto half = vshrq_n_s32(vreinterpretq_s32_u32(vsraq_n_u32(vreinterpretq_u32_s32(step),
+                                                                     vreinterpretq_u32_s32(step), 31)), 1);
+    if (fine)
+        return half;
+    const auto size = vabsq_s32(step), over = vsubq_s32(size, vdupq_n_s32(256));
+    // Without a sign, because the steps of an edge may overflow here. They are not used.
+    const auto part = vaddq_u32(vshrq_n_u32(vmulq_n_u32(vreinterpretq_u32_s32(over), 43), 8), vdupq_n_u32(128));
+    const auto some = vshrq_n_s32(vreinterpretq_s32_u32(vmulq_u32(vreinterpretq_u32_s32(step), part)), 8);
+    const auto steep = vbslq_s32(vcgeq_s32(size, vdupq_n_s32(1024)), step, some);
+    return vbslq_s32(vcleq_s32(size, vdupq_n_s32(256)), half, steep);
+}
+inline int32x4_t heightOf(const float* y) { return vcvtq_s32_f32(vmulq_n_f32(vld1q_f32(y), 256.f)); }
+
+// Eight columns of a line, each from `low` to `high` below the first row. Every row takes what a column covers of it.
+void lightRows(uint32_t* out, int stride, int rows, int16x8_t low, int16x8_t high, uint32_t color, unsigned alpha)
+{
+    const auto channel = [&](int shift) { return vdup_n_u8(uint8_t(color >> shift)); };
+    const uint8x8_t ink[] = {channel(0), channel(8), channel(16)};
+    const auto pixel = vdupq_n_s16(256), none = vdupq_n_s16(0);
+    const auto most = vdup_n_u16(uint16_t(alpha));
+    const auto row = [&](auto solid) {
+        const auto covered = vqsubq_s16(vminq_s16(high, pixel), vmaxq_s16(low, none));
+        const auto in = vreinterpretq_u16_s16(vmaxq_s16(covered, none));
+        const auto weight = solid ? vqmovn_u16(in) : vshrn_n_u16(vmulq_lane_u16(in, most, 0), 8);
+        const auto rest = vmvn_u8(weight);
+        auto bg = vld4_u8(reinterpret_cast<const uint8_t*>(out));
+        const auto full = vmovn_u16(vceqq_u16(in, vreinterpretq_u16_s16(pixel)));
+        for (int c = 0; c < 3; ++c)
+        {
+            // blend()
+            const auto mixed = vshrn_n_u16(vaddw_u8(vmlal_u8(vmull_u8(bg.val[c], rest), ink[c], weight), bg.val[c]), 8);
+            bg.val[c] = solid ? vbsl_u8(full, ink[c], mixed) : mixed;
+        }
+        vst4_u8(reinterpret_cast<uint8_t*>(out), bg);
+        low = vqsubq_s16(low, pixel);
+        high = vqsubq_s16(high, pixel);
+        out += stride;
+    };
+    if (alpha == 256)
+        for (; rows > 0; --rows)
+            row(std::true_type{});
+    else
+        for (; rows > 0; --rows)
+            row(std::false_type{});
+}
+#endif
+} // namespace
+
 void Canvas::curve(int x, const float* y, int n, float half, uint32_t color, unsigned alpha, int16_t* horizon)
 {
-    // Heights in 1/256 pixel.
     const int first = clip_.y, last = clip_.y + clip_.h - 1, left = clip_.x, right = clip_.x + clip_.w;
     const int thick = int(half * 256.f);
     const bool fine = half < .7f;
-    int here = n > 0 ? int(y[0] * 256.f) : 0, before = 0;
-    for (int i = 0; i < n; ++i)
+    const auto height = [&](int i) { return int(y[i] * 256.f); };
+    const auto over = [&](int i) { return i >= 0 && i + 1 < n ? wayOver(height(i + 1) - height(i), fine) : 0; };
+    int i = 0;
+#if KERF_NEON_PANEL
+    int steep = 0;               // columns up to here go one by one
+    bool eight = false;          // the last eight columns went at once
+    int32x4_t before = vdupq_n_s32(0);
+#endif
+    while (i < n)
     {
-        // A column covers the way to its neighbours: half of it on a gentle slope, all of it on an edge.
-        const int next = i + 1 < n ? int(y[i + 1] * 256.f) : here, step = next - here, size = std::abs(step);
-        const int after = fine || size <= 256 ? step / 2 : size >= 1024 ? step : step * (128 + ((size - 256) * 43 >> 8)) >> 8;
-        const int low = here - thick + std::min(std::min(after, -before), 0);
-        const int high = here + thick + std::max(std::max(after, -before), 0);
-        here = next;
-        before = after;
-        const int ceiling = low >> 8;
-        int bottom = (high - 1) >> 8;
-        if (horizon)
+#if KERF_NEON_PANEL
+        if (i >= steep && i + 8 < n && x + i >= left && x + i + 8 <= right)
         {
-            const int limit = horizon[i];
-            if (ceiling < limit)
-                horizon[i] = int16_t(ceiling);
-            bottom = std::min(bottom, limit - 1);
+            if (! eight)
+                before = vdupq_n_s32(over(i - 1));
+            const auto here0 = heightOf(y + i), here1 = heightOf(y + i + 4);
+            const auto after0 = wayOver(vsubq_s32(heightOf(y + i + 1), here0), fine);
+            const auto after1 = wayOver(vsubq_s32(heightOf(y + i + 5), here1), fine);
+            const auto back0 = vnegq_s32(vextq_s32(before, after0, 3)), back1 = vnegq_s32(vextq_s32(after0, after1, 3));
+            const auto none = vdupq_n_s32(0), thin = vdupq_n_s32(thick);
+            const auto low0 = vaddq_s32(vsubq_s32(here0, thin), vminq_s32(vminq_s32(after0, back0), none));
+            const auto low1 = vaddq_s32(vsubq_s32(here1, thin), vminq_s32(vminq_s32(after1, back1), none));
+            auto high0 = vaddq_s32(vaddq_s32(here0, thin), vmaxq_s32(vmaxq_s32(after0, back0), none));
+            auto high1 = vaddq_s32(vaddq_s32(here1, thin), vmaxq_s32(vmaxq_s32(after1, back1), none));
+            if (horizon)
+            {
+                const auto limit = vld1q_s16(horizon + i);
+                high0 = vminq_s32(high0, vshll_n_s16(vget_low_s16(limit), 8));
+                high1 = vminq_s32(high1, vshll_n_s16(vget_high_s16(limit), 8));
+            }
+            // The rows that the eight reach, and the height of all of them together.
+            const auto top4 = vminq_s32(low0, low1), end4 = vmaxq_s32(high0, high1);
+            const auto tall4 = vaddq_s32(vsubq_s32(high0, low0), vsubq_s32(high1, low1));
+            const auto top = vpmin_s32(vget_low_s32(top4), vget_high_s32(top4));
+            const auto end = vpmax_s32(vget_low_s32(end4), vget_high_s32(end4));
+            const auto tall = vpadd_s32(vget_low_s32(tall4), vget_high_s32(tall4));
+            const int from = std::max(vget_lane_s32(vpmin_s32(top, top), 0) >> 8, first);
+            const int to = std::min((vget_lane_s32(vpmax_s32(end, end), 0) - 1) >> 8, last);
+            // On an edge most of those rows are empty in most of the columns.
+            if (to - from < 100 && (to - from) * 3 <= (vget_lane_s32(vpadd_s32(tall, tall), 0) >> 8) + 28)
+            {
+                if (horizon)
+                    vst1q_s16(horizon + i, vminq_s16(vld1q_s16(horizon + i),
+                                                     vcombine_s16(vshrn_n_s32(low0, 8), vshrn_n_s32(low1, 8))));
+                if (from <= to)
+                {
+                    const auto start = vdupq_n_s32(from * 256);
+                    const auto down = [&](int32x4_t v) { return vqmovn_s32(vsubq_s32(v, start)); };
+                    lightRows(at(x + i, from), stride_, to - from + 1, vcombine_s16(down(low0), down(low1)),
+                              vcombine_s16(down(high0), down(high1)), color, alpha);
+                }
+                before = after1;
+                eight = true;
+                i += 8;
+                continue;
+            }
+            steep = i + 8;
         }
-        if (x + i < left || x + i >= right)
-            continue;
-        const int from = std::max(ceiling, first), to = std::min(bottom, last);
-        if (from > to)
-            continue;
-        auto* p = at(x + i, from);
-        const auto end = [&](int j) {
-            const int in = std::min(high, (j + 1) * 256) - std::max(low, j * 256);
-            *p = blend(*p, color, unsigned(in) * alpha >> 8);
-        };
-        end(from);
-        if (from == to)
-            continue;
-        // The line covers the whole of every pixel between its ends.
-        p += stride_;
-        if (alpha == 256)
-            for (int j = from + 1; j < to; ++j, p += stride_)
-                *p = (*p & 0xff000000) | (color & 0xffffff);
-        else
-            for (int j = from + 1; j < to; ++j, p += stride_)
-                *p = blend(*p, color, alpha);
-        end(to);
+        eight = false;
+        const int stop = i < steep ? steep : i + 1;
+#else
+        const int stop = n;
+#endif
+        int here = height(i), back = over(i - 1);
+        for (; i < stop; ++i)
+        {
+            const int next = i + 1 < n ? height(i + 1) : here, after = wayOver(next - here, fine);
+            const int low = here - thick + std::min(std::min(after, -back), 0);
+            const int high = here + thick + std::max(std::max(after, -back), 0);
+            here = next;
+            back = after;
+            const int ceiling = low >> 8;
+            int bottom = (high - 1) >> 8;
+            if (horizon)
+            {
+                const int limit = horizon[i];
+                if (ceiling < limit)
+                    horizon[i] = int16_t(ceiling);
+                bottom = std::min(bottom, limit - 1);
+            }
+            if (x + i < left || x + i >= right)
+                continue;
+            const int from = std::max(ceiling, first), to = std::min(bottom, last);
+            if (from > to)
+                continue;
+            auto* p = at(x + i, from);
+            const auto end = [&](int j) {
+                const int in = std::min(high, (j + 1) * 256) - std::max(low, j * 256);
+                *p = blend(*p, color, unsigned(in) * alpha >> 8);
+            };
+            end(from);
+            if (from == to)
+                continue;
+            // The line covers the whole of every pixel between its ends.
+            p += stride_;
+            if (alpha == 256)
+                for (int j = from + 1; j < to; ++j, p += stride_)
+                    *p = (*p & 0xff000000) | (color & 0xffffff);
+            else
+                for (int j = from + 1; j < to; ++j, p += stride_)
+                    *p = blend(*p, color, alpha);
+            end(to);
+        }
     }
 }
 
@@ -567,31 +645,43 @@ void Canvas::under(int x, const float* y, int n, int top, int bottom, uint32_t l
     for (int i = begin; i + 8 <= end; i += 8)
         first[(i - begin) >> 3] = *std::min_element(start + i, start + i + 8);
 #endif
-    for (int j = std::max(a.y, highest); j < a.y + a.h; ++j)
+    const int low = a.y + a.h;
+    for (int j = std::max(a.y, highest), next; j < low; j = next)
     {
-        // Fades out towards the floor.
-        const unsigned level = quotient(alpha * unsigned(bottom - j), unsigned(bottom - top));
-        auto* row = at(x, j);
+        // Eight rows at a time. The light fades out towards the floor.
+        next = std::min(j + 8, low);
+        unsigned level[8];
+        for (int k = j; k < next; ++k)
+            level[k - j] = quotient(alpha * unsigned(bottom - k), unsigned(bottom - top));
         int i = begin;
 #if KERF_NEON_PANEL
-        // blend() for eight pixels.
-        const auto weight = vdup_n_u8(uint8_t(std::min(level, 255u)));
-        const auto here = vdupq_n_s16(int16_t(j));
-        for (; i + 8 <= end; i += 8)
+        for (; level[0] < 256 && i + 8 <= end; i += 8)
         {
-            if (j < first[(i - begin) >> 3])
+            const int upper = std::max(j, int(first[(i - begin) >> 3]));
+            if (upper >= next)
                 continue;
-            const auto in = vand_u8(weight, vmovn_u16(vcgeq_s16(here, vld1q_s16(start + i)))), rest = vmvn_u8(in);
+            const auto from = vld1q_s16(start + i);
             const auto fg = vld4_u8(reinterpret_cast<const uint8_t*>(tint + i));
-            auto bg = vld4_u8(reinterpret_cast<const uint8_t*>(row + i));
-            for (int c = 0; c < 3; ++c)
-                bg.val[c] = vshrn_n_u16(vaddw_u8(vmlal_u8(vmull_u8(bg.val[c], rest), fg.val[c], in), bg.val[c]), 8);
-            vst4_u8(reinterpret_cast<uint8_t*>(row + i), bg);
+            auto* out = reinterpret_cast<uint8_t*>(at(x + i, upper));
+            for (int k = upper; k < next; ++k, out += stride_ * 4)
+            {
+                // blend() for eight pixels.
+                const auto lit = vmovn_u16(vcgeq_s16(vdupq_n_s16(int16_t(k)), from));
+                const auto in = vand_u8(vdup_n_u8(uint8_t(level[k - j])), lit);
+                const auto rest = vmvn_u8(in);
+                auto bg = vld4_u8(out);
+                for (int c = 0; c < 3; ++c)
+                    bg.val[c] = vshrn_n_u16(vaddw_u8(vmlal_u8(vmull_u8(bg.val[c], rest), fg.val[c], in), bg.val[c]), 8);
+                vst4_u8(out, bg);
+            }
         }
 #endif
         for (; i < end; ++i)
-            if (j >= start[i])
-                row[i] = blend(row[i], tint[i], level);
+            for (int k = std::max(j, int(start[i])); k < next; ++k)
+            {
+                auto& pixel = *at(x + i, k);
+                pixel = blend(pixel, tint[i], level[k - j]);
+            }
     }
 }
 
