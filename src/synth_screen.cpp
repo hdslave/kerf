@@ -1089,7 +1089,7 @@ int destinationFor(SynthParam id)
 constexpr int depthWidth = 88;
 Rect routeKey(Rect r, int x) { return {x - 57, r.y + 7, 114, r.h - 14}; }
 
-void routeCell(const Cell& p, int width, int route, const ParamInfo* params, bool shown, int pressed)
+void routeCell(const Cell& p, int width, int route, const ParamInfo* params, bool shown, int pressed, bool fine)
 {
     Canvas& c = p.c;
     const uint32_t first = synthIndex(kRoute1Source) + 3 * route;
@@ -1099,6 +1099,8 @@ void routeCell(const Cell& p, int width, int route, const ParamInfo* params, boo
     const int source = columnMiddle(width, slot), target = columnMiddle(width, slot + 1), depth = columnMiddle(width, slot + 2);
     char text[24] = {char('1' + route), 0};
     c.text(p.r.x + 7, p.r.y + 7, text, small, shown ? kLime : kFaint);
+    if (fine)
+        c.text(p.r.x + p.r.w - 7 - Canvas::ink("Fine", small).to, p.r.y + 7, "Fine", small, kInk);
     params[first].toText(value[0], text, sizeof text);
     center(c, source, y - 5, text, label, value[0] ? kInk : kFaint);
     const Rect button = routeKey(p.r, target);
@@ -1167,6 +1169,7 @@ void SynthScreen::open(int width, int height)
         bank_ = -1;
         showFilter(false); // there is no room for the tabs
     }
+    checkFilters();
     place();
     // The host's encoder page may have moved while the screen was closed, and a track switch rebuilds its encoders.
     synth_.suggestPage(pageOf(bank_));
@@ -1429,7 +1432,8 @@ void SynthScreen::draw(Canvas& c, Panel panel, const View& v)
         const int pressed = v.drag ? int(v.drag) - int(kRoute1Source) - 3 * route : -1;
         const bool here = pressed >= 0 && pressed < 3;
         ground(c, r, here ? kLime : shown ? 0xff7d9440 : kEdge);
-        routeCell({c, r, 0, kLime, v.v}, width_, route, &synth_.param(0), shown, here ? pressed : -1);
+        routeCell({c, r, 0, kLime, v.v}, width_, route, &synth_.param(0), shown, here ? pressed : -1,
+                  here && v.fine);
         if (here && pressed != 1) // the target is a button, and lights up itself
             underFinger(c, r, columnMiddle(width_, route % 2 * 3 + pressed), kLime);
         shadeForPick(c, r, route % 2 * 3, 3);
@@ -1846,10 +1850,14 @@ void SynthScreen::move(int x, int y)
         constexpr int wobble = 4;
         const int dx = x - lastX_, up = lastY_ - y, far = std::max(std::abs(dx), std::abs(up));
         const bool waits = taps(drag_);
-        if (far < (waits ? slide : wobble))
+        // The finger can't leave the canvas. Close to an edge, all the way to it is a drag as well.
+        const bool across = std::abs(dx) > std::abs(up);
+        const int room = across ? (dx < 0 ? lastX_ : width_ - 1 - lastX_) : (up > 0 ? lastY_ : height_ - 1 - lastY_);
+        const int start = waits ? std::clamp(room, slide / 2, slide) : wobble;
+        if (far < start)
             return;
-        axis_ = std::abs(dx) > std::abs(up) ? Axis::Horizontal : Axis::Vertical;
-        const int spent = waits ? slide - (stepped ? step : 0) : 0;
+        axis_ = across ? Axis::Horizontal : Axis::Vertical;
+        const int spent = waits ? start - (stepped ? step : 0) : 0;
         if (axis_ == Axis::Horizontal)
             lastX_ += dx < 0 ? -spent : spent;
         else

@@ -977,6 +977,105 @@ void checkHeldWave()
 }
 
 // Exercise both host screen versions through the module, including host-visible edit gestures.
+// The host keeps a finger on the canvas, so a drag that starts close to the edge has little way to go.
+void checkEdges()
+{
+    auto slide = [](Panel& c, int x, int y, int toX, int toY) {
+        c.touch(SIXTEEN_TOUCH_DOWN, x, y);
+        for (int i = 1; i <= 12; ++i)
+            c.touch(SIXTEEN_TOUCH_MOVE, x + (toX - x) * i / 12, y + (toY - y) * i / 12);
+        c.touch(SIXTEEN_TOUCH_UP, toX, toY);
+    };
+    auto wave = [&](int x, int y, int toX, int toY) {
+        Panel c;
+        c.set(kOsc1, 1);
+        slide(c, x, y, toX, toY);
+        return c.ins.value(kOsc1);
+    };
+    for (int y : {262, 266, 272})
+        check(wave(encoders[0], y, encoders[0], 284) == 0, "down to the edge is one wave back");
+    for (int x : {22, 18, 12})
+        check(wave(x, cellsY, 0, cellsY) == 0, "and so is the way to the side");
+    check(wave(encoders[0], 262, encoders[0], 277) == 2, "a tap that slides is still one there");
+    check(wave(encoders[0], 280, encoders[0], 284) == 2, "and at the edge itself");
+
+    Panel c;
+    c.set(kRoute8Source, 5);
+    c.set(kRoute8Source + 1, 5);
+    c.touch(SIXTEEN_TOUCH_DOWN, encoders[5], viewsY);
+    c.touch(SIXTEEN_TOUCH_UP, encoders[5], viewsY);
+    c.touch(SIXTEEN_TOUCH_DOWN, encoders[3], tabsY);
+    c.touch(SIXTEEN_TOUCH_UP, encoders[3], tabsY);
+    slide(c, encoders[3], rowY[3] + 7, encoders[3], 284);
+    check(c.ins.value(kRoute8Source) == 4, "the source of the last route");
+    slide(c, encoders[4], rowY[3] + 7, encoders[4], 284);
+    check(c.ins.value(kRoute8Source + 1) == 4, "and its target, which opens no list");
+
+    // A depth shows that it goes slowly, as every other setting does.
+    c.touch(SIXTEEN_TOUCH_DOWN, encoders[5], rowY[2]);
+    c.touch(SIXTEEN_TOUCH_MOVE, encoders[5] + 10, rowY[2]);
+    c.render(false);
+    const auto coarse = c.pixels;
+    c.touch(SIXTEEN_TOUCH_MOVE, encoders[5] + 10, rowY[2] - 40);
+    c.render(false);
+    check(c.pixels != coarse, "a fine depth says so");
+    c.touch(SIXTEEN_TOUCH_UP, encoders[5] + 10, rowY[2] - 40);
+}
+
+// What the host changes while nobody looks, or before the plug-in runs, has to reach the panel too.
+void checkUnseen()
+{
+    PanelHost h;
+    Instance ins(&h.api);
+    const clap_plugin_t* p = ins.p;
+    const auto* screen = static_cast<const sixteen_plugin_screen_t*>(p->get_extension(p, SIXTEEN_EXT_SCREEN));
+    const auto* remote =
+        static_cast<const clap_plugin_remote_controls_t*>(p->get_extension(p, CLAP_EXT_REMOTE_CONTROLS));
+    std::vector<uint32_t> pixels(780 * 285);
+    sixteen_screen_surface_t surface{sizeof surface, SIXTEEN_SCREEN_VERSION, pixels.data(), 780, 285, 780, 0, 0};
+    sixteen_screen_rect_t dirty[16]{};
+    auto set = [&](clap_id id, double value) {
+        const clap_output_events_t out{nullptr,
+                                       [](const clap_output_events_t*, const clap_event_header_t*) { return true; }};
+        Event e{0, id, value};
+        Events events;
+        events.queue.push_back(e.make(0));
+        ins.params()->flush(p, &events.input, &out);
+    };
+    auto tap = [&](int x, int y) {
+        screen->touch(p, SIXTEEN_TOUCH_DOWN, x, y);
+        screen->touch(p, SIXTEEN_TOUCH_UP, x, y);
+        screen->render(p, &surface, false, dirty, 16);
+    };
+    auto fourth = [&] {
+        clap_remote_controls_page_t page{};
+        check(remote->get(p, 0, &page), "the page of Play");
+        return page.param_ids[3];
+    };
+    screen->on_open(p, 780, 285);
+    screen->render(p, &surface, true, dirty, 16);
+
+    const double mode = ins.value(kMode);
+    tap(encoders[4] - 40, filterTabs);
+    check(ins.value(kMode) != mode, "a mode from the panel");
+    set(kLevel, -3);
+    screen->render(p, &surface, false, dirty, 16);
+    const int before = h.redraws;
+    set(kMode, mode);
+    check(ins.value(kMode) == mode && h.redraws > before, "the host's way back asks for a picture");
+
+    set(kFilterB, 3);
+    screen->render(p, &surface, false, dirty, 16);
+    tap(tabB, filterTabs);
+    check(fourth() == kBCutoff, "the encoders of filter B");
+    screen->on_close(p);
+    set(kFilterB, 0);
+    const int changes = h.changes;
+    screen->on_open(p, 780, 285);
+    check(fourth() == kCutoff && h.changes > changes, "are gone with it when the panel opens");
+    screen->on_close(p);
+}
+
 void checkScreen()
 {
     PanelHost panelHost;
@@ -2366,6 +2465,8 @@ int main(int argc, char** argv)
     checkDependencies(false, false, 1);
     checkDependencies(false, false, 2);
     checkHeldWave();
+    checkEdges();
+    checkUnseen();
     checkScreen();
     checkControlSpans();
     checkArticulation();

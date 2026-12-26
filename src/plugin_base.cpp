@@ -49,12 +49,14 @@ double PluginBase::clamp(uint32_t index, double v) const
 void PluginBase::setFromHost(uint32_t index, double v)
 {
     v = clamp(index, v);
-    values_[index].store(v, std::memory_order_relaxed);
+    const double shown = values_[index].exchange(v, std::memory_order_relaxed);
     if (applied_[index] != v)
     {
         applied_[index] = v;
         onParamChanged(index, v);
     }
+    else if (shown != v)
+        screenChanged(); // back from an edit that the sound never had
 }
 
 void PluginBase::syncParams()

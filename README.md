@@ -194,7 +194,7 @@ The four views after Play are **Osc**, **Filter**, **Env** and **Matrix**. Each 
 | --- | --- |
 | Osc 1 / Osc 2 | Tap to cycle the base wave, or drag to step through the waves. At 100% Morph, tap to cycle the target instead. Push the big knob to switch oscillators without changing the sound. Turn it to step through waveforms. |
 | Detune | Drag to move oscillator 2 away from oscillator 1. The silver wave runs ahead of the green one or falls behind it. |
-| Cutoff and Resonance | Drag across the graph for cutoff and up for resonance. Tap LP, BP, HP or NT for low-pass, band-pass, high-pass or notch. When either filter uses another model, the names of filters A and B take their place. Tap one to see that filter here and move it with the same finger. K4 and K5 follow. |
+| Cutoff and Resonance | Drag across the graph for cutoff and up for resonance. Tap LP, BP, HP or NT for low-pass, band-pass, high-pass or notch. When either filter uses another model, the names of filters A and B take their place. Tap one to show that filter here, then drag in the graph to move it. K4 and K5 follow. |
 | Level | Drag to change output gain. The thin line marks 0 dB. |
 
 Read the front edge of each graph. The lines behind an oscillator show its way to the morph target, and those behind the filter repeat its shape for depth. The round handle shows base cutoff and resonance before modulation. The graphs illustrate settings, so the display stays still when no controls change. Smaller host canvases show the filter and, where there is room, the two oscillators.
@@ -210,7 +210,7 @@ Tap **Osc**, **Filter**, **Env** or **Matrix**, then a page on the row below it.
 - Whatever else you can take hold of stays under the finger too: faders, the white dots and the depth of a route. If the finger runs past the end, the handle waits there until it comes back. Any other drag takes 160 pixels for the whole range.
 - **SHIFT + tap** on a readout resets that setting in DriftOS. Kerf answers with a plain value, such as 0, 100%, 1.00 kHz or 5 ms, whatever the sound started from.
 - For **fine adjustment**, start a continuous drag, then move 36 pixels away from that line. While **Fine** is visible, the same travel makes one eighth of the change. Return to the original line for normal speed.
-- Tap a setting with a list of choices to cycle through them, or drag to step through them. A tap may slide by up to 23 pixels here, because a finger on the SP-16's screen rarely lifts where it landed. Interval controls move in semitones.
+- Tap a setting with a list of choices to cycle through them, or drag to step through them. A tap may slide by up to 23 pixels here, because a finger on the SP-16's screen rarely lifts where it landed. Close to the edge of the panel there is less room, and a slide all the way to the edge is a drag as well. Interval controls move in semitones.
 - Picking a page leaves the sound untouched. Edits to the sound mark the plug-in state for the host to save.
 
 The space between the boxes is transparent, so the host's own page shows through and the panel follows its theme. The keys have the grey of DriftOS's SP-16 CLASSIC theme. The UI thread paints only changed regions between full page transitions. The [Kerf wordmark](docs/kerf-logo.svg) ([large](docs/kerf-artwork.png)) and the contour lines behind the pictures come from [the artwork tool](tools/bake-panel-art.cpp). The module stores the wordmark as RGB565 and the contours as a small height map. Graphs are drawn directly into the host canvas.
