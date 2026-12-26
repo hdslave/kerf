@@ -213,7 +213,7 @@ Tap **Osc**, **Filter**, **Env** or **Matrix**, then a page on the row below it.
 - Tap a setting with a list of choices to cycle through them, or drag to step through them. A tap may slide by up to 23 pixels here, because a finger on the SP-16's screen rarely lifts where it landed. Close to the edge of the panel there is less room, and a slide all the way to the edge is a drag as well. Interval controls move in semitones.
 - Picking a page leaves the sound untouched. Edits to the sound mark the plug-in state for the host to save.
 
-The space between the boxes is transparent, so the host's own page shows through and the panel follows its theme. The keys have the grey of DriftOS's SP-16 CLASSIC theme. The UI thread paints only changed regions between full page transitions. The [Kerf wordmark](docs/kerf-logo.svg) ([large](docs/kerf-artwork.png)) and the contour lines behind the pictures come from [the artwork tool](tools/bake-panel-art.cpp). The module stores the wordmark as RGB565 and the contours as a small height map. Graphs are drawn directly into the host canvas.
+The space between the boxes is transparent, so the host's own page shows through and the panel follows its theme. The keys have the grey of DriftOS's SP-16 CLASSIC theme. The UI thread paints only changed regions between full page transitions. The [Kerf wordmark](docs/kerf-logo.svg) ([large](docs/kerf-artwork.png)) and the contour lines behind the pictures come from [the artwork tool](tools/bake-panel-art.cpp). The module stores the wordmark as RGB565 and the light of the contours in four bits a pixel, for a canvas of up to 832 by 296 pixels. A larger canvas repeats them. Graphs are drawn directly into the host canvas.
 
 ### Presets
 
@@ -260,15 +260,15 @@ The counts cover complete CLAP process calls with events, using GCC 11.4 and `qe
 
 Every reference audio hash and all 19 preset fingerprints matched. All 139,988 calls in the established suite and 42,294 in the factory suite used fewer instructions than in 0.6.8. The suites overlap. Compared with the earlier development build, 38 calls in the established suite cost up to three extra instructions. Of the warp and shape calls, 3,942 and 695 respectively cost more, with maximum increases of 51 and 68 instructions.
 
-**Panel redraw cost.** The panel over the knobs draws more than the cubist one. Apart from corrected repaints, the current build draws the same pictures as the first one with about 36% fewer instructions. These are guest instructions under Cortex-A9 QEMU, in millions:
+**Panel redraw cost.** The panel over the knobs draws more than the cubist one. Apart from corrected repaints, the current build draws the same pictures as the first one with about 58% fewer instructions. These are guest instructions under Cortex-A9 QEMU, in millions:
 
 | Redraw | Cubist panel | Over the knobs, first build | Now |
 | --- | ---: | ---: | ---: |
-| All of Play | 1.19 | 4.29 | 2.86 |
-| Turning a page, mean of 24 | 0.82 | 2.82 | 1.79 |
-| Turning a page, highest | | 4.17 | 2.83 |
-| Cutoff on Play | 0.24 | 1.17 | 0.88 |
-| A drag on the Unison picture | | 3.30 | 1.82 |
+| All of Play | 1.19 | 4.29 | 2.00 |
+| Turning a page, mean of 24 | 0.82 | 2.82 | 1.19 |
+| Turning a page, highest | | 4.17 | 2.04 |
+| Cutoff on Play | 0.24 | 1.17 | 0.47 |
+| A drag on the Unison picture | | 3.30 | 1.21 |
 
 A call with nothing to draw takes about 3,000. All of this runs on the UI thread. The audio path is the same: across seven suites, all 700 workload audio hashes and the instruction counts of all 388,824 calls of the first build match the cubist panel's build. These suites overlap. The audio functions of the current build compile to the same instructions as the first build's, and the ARM plug-in test returns the same 19 preset fingerprints. The counts do not predict hardware timing.
 
@@ -352,6 +352,7 @@ The L1 model uses separate 32 KiB four-way caches with 32-byte lines. The table 
 | 0.7.0 cubist panel | `fef3ce1d7ef1902bf81745053a9a98e6bfb882acba85fdc5e714ffdfd16696a5` |
 | 0.7.0 panel over the knobs | `ec809a5ccc321957a498eabfa05fcba17d647baf5ae98e0b9f61146ac367016a` |
 | 0.7.0 panel over the knobs, faster drawing | `e8b48f067aebb027292a5a2744ad99eb45e4d08e2415d0539b2f204cffa9b381` |
+| 0.7.0 panel over the knobs, ready-made contours | `ee2723fe4bf915d0a65a495b5258a6b9948559d38252e39bb2e06fbfee4a84ad` |
 
 The separate voice benchmark returns `0661c22c`, `2f269262` and `738c3908` after 1, 32 and 200 blocks. The ARM plug-in test checks all nineteen preset fingerprints. Desktop and unit tests cover block splits, output bounds, note ends, automation, live preset changes and state recall.
 
