@@ -20,10 +20,50 @@
 #pragma GCC diagnostic pop
 #endif
 
+// Whole runs of samples in vectors. Without NEON the scalar loops do the same.
+#if defined(__ARM_NEON)
+#define KERF_WAVE_RUNS 1
+#else
+#define KERF_WAVE_RUNS 0
+#endif
+
 namespace kerf
 {
 namespace
 {
+#if KERF_WAVE_RUNS
+// acc + a * b and acc - a * b, with the product rounded first as in the scalar code.
+KERF_INLINE float32x4_t mla4(float32x4_t acc, float32x4_t a, float32x4_t b)
+{
+#if defined(__arm__) && ! defined(__aarch64__)
+    return vmlaq_f32(acc, a, b);
+#else
+    return vaddq_f32(acc, vmulq_f32(a, b));
+#endif
+}
+
+KERF_INLINE float32x4_t mls4(float32x4_t acc, float32x4_t a, float32x4_t b)
+{
+#if defined(__arm__) && ! defined(__aarch64__)
+    return vmlsq_f32(acc, a, b);
+#else
+    return vsubq_f32(acc, vmulq_f32(a, b));
+#endif
+}
+
+template <int lane>
+KERF_INLINE float32x4_t mla4Lane(float32x4_t acc, float32x4_t a, float32x2_t b)
+{
+#if defined(__arm__) && ! defined(__aarch64__)
+    return vmlaq_lane_f32(acc, a, b, lane);
+#else
+    return vaddq_f32(acc, vmulq_lane_f32(a, b, lane));
+#endif
+}
+
+KERF_INLINE float32x4_t phaseUnit4(uint32x4_t phase) { return vcvtq_n_f32_u32(phase, 32); }
+#endif
+
 // Fold onto a quarter cycle, then evaluate sin(x) for |x| <= pi/2. Start at the crest
 // so the sine and triangle reinforce one another across the first third of the morph.
 KERF_INLINE float sinePhase(uint32_t phase)

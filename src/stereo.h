@@ -23,30 +23,31 @@ enum ModDestination
 // plug-in instance. A note reset invalidates delay history in constant time.
 struct Stack
 {
-    struct Layer
-    {
-        uint32_t phase = 0, step = 0;
-        float left = 0, right = 0;
-        WarpOsc wave{};
-    } layer[8];
+    static constexpr int most = 8;
+    alignas(16) uint32_t phase[most]{}, step[most]{};
+    float ratio[most]{}; // of each layer's step to the note's. Zero for a layer that plays the note itself
+    float left[most]{}, right[most]{};
+    // Without a warp all layers play the first one's. With a warp each has its own, tuned to its own step.
+    WarpOsc wave[most];
     int count = 0;
     float phaseSpread = -1;
     uint32_t centerStep = 0, pulse = 0;
     float spread = -1, balance = 0, width = 0, pan = 0;
 };
 
+// Both sides, sample by sample.
 struct FilterMemory
 {
     static constexpr uint32_t size = 4096;
-    float line[size]{};
+    float line[size][2]{};
+    float z[6][2]{};
     uint32_t write = 0, valid = 0;
-    float z[6]{};
     void clear();
 };
 
 struct FilterPair
 {
-    FilterMemory ch[2];
+    FilterMemory memory;
     int model = -1;
     float g = 0, q = 0, drive = 0, mix = 1, fm = 0;
     float delay = 0, cutoff = -1;
@@ -62,10 +63,12 @@ struct ModEnvelope
 struct StereoState
 {
     float param[192]{};
-    bool enabled = false, running = false, wide = false;
+    bool enabled = false, running = false;
+    uint8_t movesDynamic = 0; // bit 0: controls, bit 1: oscillators, bit 2: mix (from dynamic sources only)
     Stack stack[2];
     FilterPair filter[2];
-    float s1 = 0, s2 = 0, lastRight = 0, blendRight = 0;
+    float right[2]{}; // the classic filter's integrators on the right. The voice has the left ones
+    float lastRight = 0, blendRight = 0;
     uint32_t lastNote = 0;
     float phase[3]{}, held[3]{}, random = 0;
     uint32_t seed = 1;
@@ -74,6 +77,7 @@ struct StereoState
     int count = 0;
     uint32_t used = 0;
     float mod[dstCount]{};
+    bool modDirty = false;
     void refresh();
 };
 } // namespace kerf

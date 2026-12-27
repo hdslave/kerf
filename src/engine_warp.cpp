@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "wave_core.h"
+#include "wave_run.h"
 
 namespace kerf
 {
@@ -57,6 +58,7 @@ KERF_INLINE float naiveAt(uint32_t phase, uint32_t pw)
     return (t + t) - 1.f;
 }
 
+#if ! KERF_WAVE_RUNS
 // Squares read the pulse width; while it ramps, the Moving instances take each sample's from pws.
 using WarpKernel = void (*)(WarpOsc&, uint32_t, uint32_t, uint32_t, const float*, float*, uint32_t, const uint32_t*);
 
@@ -192,6 +194,8 @@ KERF_NOINLINE void runQuantize(WarpOsc& w, uint32_t phase, uint32_t step, uint32
     }
 }
 
+#endif
+
 // Both oscillators on FM, each modulating the other: Osc 1 reads Osc 2's previous sample (b2[j], with b2[0] its last
 // sample before the run) and Osc 2 reads Osc 1's sample. One loop steps both, as runFm does each.
 using FmPairKernel = void (*)(WarpOsc&, WarpOsc&, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, float*, float*,
@@ -239,6 +243,7 @@ KERF_INLINE int waveIndex(int wave)
     return wave == 1 ? 1 : (wave == 2 ? 2 : 0);
 }
 
+#if ! KERF_WAVE_RUNS
 #define KERF_WARP_KERNELS(K) {K<0>, K<1>, K<2>}
 constexpr WarpKernel kWarpKernels[kWarpModes][3] = {
     KERF_WARP_KERNELS(runOff),
@@ -279,6 +284,7 @@ KERF_NOINLINE void runShape(WarpOsc& w, uint32_t phase, uint32_t step, uint32_t 
     for (uint32_t j = 0; j < n; ++j, phase += step)
         out[j] = warpedOsc(w, kMorphWave, phase, step, Moving ? pws[j] : pw, other ? other[j] : 0.f);
 }
+#endif
 
 KERF_NOINLINE void runShapePair(WarpOsc& w1, WarpOsc& w2, uint32_t phase1, uint32_t step1, uint32_t phase2,
                                 uint32_t step2, uint32_t pw, float* b1, float* b2, uint32_t n, const uint32_t* pws,
@@ -292,6 +298,7 @@ KERF_NOINLINE void runShapePair(WarpOsc& w1, WarpOsc& w2, uint32_t phase1, uint3
     }
 }
 
+#if ! KERF_WAVE_RUNS
 KERF_INLINE WarpKernel warpKernel(const WarpOsc& w, int wave, bool pwMoves)
 {
     const uint32_t mode = w.mode < kWarpModes ? w.mode : kWarpOff;
@@ -301,6 +308,13 @@ KERF_INLINE WarpKernel warpKernel(const WarpOsc& w, int wave, bool pwMoves)
         return kSquarePwKernels[mode];
     return kWarpKernels[mode][waveIndex(wave)];
 }
+
+KERF_INLINE void waveRun(WarpOsc& w, int wave, uint32_t phase, uint32_t step, uint32_t pw, const float* other, float* out,
+                         uint32_t n, const uint32_t* pws)
+{
+    warpKernel(w, wave, pws != nullptr)(w, phase, step, pw, other, out, n, pws);
+}
+#endif
 
 // One sample's step of every ramp that is still moving, as renderSources does it.
 KERF_INLINE void stepSources(Frame& f, Sources& sources)
@@ -449,24 +463,24 @@ KERF_INLINE void warpRun(Voice& v, SampleCoeffs& c, WarpVoice& warp, float* out,
         else
         {
             const auto pair = (pwMoves ? kFmPairPwKernels : kFmPairKernels)[waveIndex(c.wave1)][waveIndex(c.wave2)];
-            pair(w1, w2, v.phase1, s1, v.phase2, s2, pw, b1, b2, n, pws);
+            pair(w1, w2, v.phase1, s1, v.phase2, s2, pw, b1, b2, n, pwMoves ? pws : nullptr);
         }
         u2 = b2 + 1;
     }
     else
     {
-        const WarpKernel k1 = warpKernel(w1, c.wave1, pwMoves), k2 = warpKernel(w2, c.wave2, pwMoves);
+        const uint32_t* const moving = pwMoves ? pws : nullptr;
         if (w1.mode != kWarpFm)
         {
-            k1(w1, v.phase1, s1, pw, nullptr, b1, n, pws);
-            k2(w2, v.phase2, s2, pw, b1, b2, n, pws);
+            waveRun(w1, c.wave1, v.phase1, s1, pw, nullptr, b1, n, moving);
+            waveRun(w2, c.wave2, v.phase2, s2, pw, b1, b2, n, moving);
             u2 = b2;
         }
         else
         {
             b2[0] = w2.last;
-            k2(w2, v.phase2, s2, pw, nullptr, b2 + 1, n, pws);
-            k1(w1, v.phase1, s1, pw, b2, b1, n, pws);
+            waveRun(w2, c.wave2, v.phase2, s2, pw, nullptr, b2 + 1, n, moving);
+            waveRun(w1, c.wave1, v.phase1, s1, pw, b2, b1, n, moving);
             u2 = b2 + 1;
         }
     }
@@ -481,12 +495,230 @@ KERF_INLINE void warpRun(Voice& v, SampleCoeffs& c, WarpVoice& warp, float* out,
 }
 } // namespace
 
-// Reuse the mode-specific oscillator loops for stereo layers. No per-sample
-// mode switch and no duplicate kernel table in the stereo translation unit.
+// Adds a layer to both sides, or starts them with it. Without `wide` both sides are the same, and only the left is made.
+template <bool first>
+KERF_INLINE void addStackLayer(const float* in, float left, float right, bool wide, float* l, float* r, uint32_t n)
+{
+#if KERF_WAVE_RUNS
+    const float32x4_t toLeft = vdupq_n_f32(left), toRight = vdupq_n_f32(right);
+    const auto add = [](float* y, float32x4_t x, float32x4_t weight) {
+        vst1q_f32(y, first ? vmulq_f32(x, weight) : mla4(vld1q_f32(y), x, weight));
+    };
+    const float* const end = in + n;
+    if (wide)
+        for (; in < end; in += 4, l += 4, r += 4)
+        {
+            const float32x4_t x = vld1q_f32(in);
+            add(l, x, toLeft);
+            add(r, x, toRight);
+        }
+    else
+        for (; in < end; in += 4, l += 4)
+            add(l, vld1q_f32(in), toLeft);
+#else
+    for (uint32_t j = 0; j < n; ++j)
+    {
+        l[j] = first ? in[j] * left : l[j] + in[j] * left;
+        if (wide)
+            r[j] = first ? in[j] * right : r[j] + in[j] * right;
+    }
+#endif
+}
+
+// The oscillator of a stereo layer, for at most kControlFrames samples. The buffers hold that many.
 void renderLayer(WarpOsc& w, uint32_t phase, uint32_t step, uint32_t pw, const float* mod, float* out,
                  uint32_t count, const uint32_t* widths)
 {
-    warpKernel(w, w.wave, widths != nullptr)(w, phase, step, pw, mod, out, count, widths);
+    waveRun(w, w.wave, phase, step, pw, mod, out, count, widths);
+}
+
+#if KERF_WAVE_RUNS
+// Fused plain wave generation + accumulation for an unwarped non-morph layer with no edge inside the run.
+template <int Wave>
+KERF_INLINE void addPlainLayer(uint32_t phase, uint32_t step, uint32_t pw, float left, float right, bool wide,
+                               float* l, float* r, uint32_t n)
+{
+    const uint32x4_t next = vdupq_n_u32(4 * step);
+    const uint32x4_t pw4 = vdupq_n_u32(pw);
+    const float32x4_t toLeft = vdupq_n_f32(left), toRight = vdupq_n_f32(right);
+    uint32x4_t cycle = ramp4(phase, step);
+    for (uint32_t j = 0; j < n; j += 4, cycle = vaddq_u32(cycle, next))
+    {
+        float32x4_t x;
+        if constexpr (Wave == 1)
+            x = square4(cycle, pw4);
+        else if constexpr (Wave == 2)
+            x = triangle4(phaseUnit4(cycle));
+        else
+            x = saw4(phaseUnit4(cycle));
+        vst1q_f32(l + j, mla4(vld1q_f32(l + j), x, toLeft));
+        if (wide)
+            vst1q_f32(r + j, mla4(vld1q_f32(r + j), x, toRight));
+    }
+}
+#endif
+
+void renderStack(const StackView& s, const float* center, const float* other, bool wide, float* outL, float* outR,
+                 uint32_t n, uint32_t pw, const uint32_t* widths)
+{
+    WarpOsc* const waves = s.waves;
+    uint32_t* const phases = s.phases;
+    const uint32_t* const steps = s.steps;
+    const float* const leftG = s.left;
+    const float* const rightG = s.right;
+    const int count = s.count;
+    alignas(8) float extra[kControlFrames];
+    addStackLayer<true>(center, leftG[0], rightG[0], wide, outL, outR, n);
+    const int mode = waves[0].mode;
+    if (mode == kWarpOff)
+    {
+#if KERF_WAVE_RUNS
+        const int wave = waves[0].wave;
+        if (wave == 0)
+        {
+            for (int i = 1; i < count; ++i)
+            {
+                const uint32_t phase = phases[i], step = steps[i];
+                if (!crosses(phase, step, 0, n))
+                    addPlainLayer<0>(phase, step, pw, leftG[i], rightG[i], wide, outL, outR, n);
+                else
+                {
+                    steadyWave(waves[0], 0, phase, step, pw, extra, n, widths);
+                    addStackLayer<false>(extra, leftG[i], rightG[i], wide, outL, outR, n);
+                }
+            }
+        }
+        else if (wave == 2)
+        {
+            for (int i = 1; i < count; ++i)
+            {
+                const uint32_t phase = phases[i], step = steps[i];
+                if (!crosses(phase, step, 0, n) && !crosses(phase, step, 0x80000000u, n))
+                    addPlainLayer<2>(phase, step, pw, leftG[i], rightG[i], wide, outL, outR, n);
+                else
+                {
+                    steadyWave(waves[0], 2, phase, step, pw, extra, n, widths);
+                    addStackLayer<false>(extra, leftG[i], rightG[i], wide, outL, outR, n);
+                }
+            }
+        }
+        else if (wave == 1 && !widths)
+        {
+            for (int i = 1; i < count; ++i)
+            {
+                const uint32_t phase = phases[i], step = steps[i];
+                if (!crosses(phase, step, 0, n) && !crosses(phase, step, pw, n))
+                    addPlainLayer<1>(phase, step, pw, leftG[i], rightG[i], wide, outL, outR, n);
+                else
+                {
+                    steadyWave(waves[0], 1, phase, step, pw, extra, n, nullptr);
+                    addStackLayer<false>(extra, leftG[i], rightG[i], wide, outL, outR, n);
+                }
+            }
+        }
+        else if (wave == kMorphWave)
+        {
+            const int edges = edgesOf(waves[0], kMorphWave);
+            const Width pwInfo{pw, widths};
+            alignas(8) uint32_t at[kControlFrames];
+            for (int i = 1; i < count; ++i)
+            {
+                const uint32_t phase = phases[i], step = steps[i];
+                const bool hasEdge = ((edges & edgeStart) && crosses(phase, step, 0, n)) ||
+                                     ((edges & edgeHalf) && crosses(phase, step, 0x80000000u, n)) ||
+                                     ((edges & edgeWidth) && (widths || crosses(phase, step, pw, n)));
+                if (!hasEdge)
+                {
+                    const uint32x4_t next = vdupq_n_u32(4 * step);
+                    uint32x4_t cycle = ramp4(phase, step);
+                    for (uint32_t j = 0; j < n; j += 4, cycle = vaddq_u32(cycle, next))
+                        vst1q_u32(at + j, cycle);
+                    plainMorph(waves[0], at, pwInfo, extra, n);
+                }
+                else
+                    steadyWave(waves[0], kMorphWave, phase, step, pw, extra, n, widths);
+                addStackLayer<false>(extra, leftG[i], rightG[i], wide, outL, outR, n);
+            }
+        }
+        else
+        {
+            for (int i = 1; i < count; ++i)
+            {
+                steadyWave(waves[0], wave, phases[i], steps[i], pw, extra, n, widths);
+                addStackLayer<false>(extra, leftG[i], rightG[i], wide, outL, outR, n);
+            }
+        }
+#else
+        for (int i = 1; i < count; ++i)
+        {
+            waveRun(waves[0], waves[0].wave, phases[i], steps[i], pw, other, extra, n, widths);
+            addStackLayer<false>(extra, leftG[i], rightG[i], wide, outL, outR, n);
+        }
+#endif
+    }
+    else
+    {
+        const bool own = mode != kWarpBendUp && mode != kWarpBendDown && mode != kWarpQuantize;
+        for (int i = 1; i < count; ++i)
+        {
+            WarpOsc& osc = waves[own ? i : 0];
+            waveRun(osc, osc.wave, phases[i], steps[i], pw, other, extra, n, widths);
+            addStackLayer<false>(extra, leftG[i], rightG[i], wide, outL, outR, n);
+        }
+    }
+#if KERF_WAVE_RUNS
+    // Stack::phase and Stack::step are alignas(16) arrays of 8 uint32_t.
+    if (count > 4)
+    {
+        vst1q_u32(phases, vmlaq_n_u32(vld1q_u32(phases), vld1q_u32(steps), n));
+        vst1q_u32(phases + 4, vmlaq_n_u32(vld1q_u32(phases + 4), vld1q_u32(steps + 4), n));
+    }
+    else if (count > 1)
+    {
+        vst1q_u32(phases, vmlaq_n_u32(vld1q_u32(phases), vld1q_u32(steps), n));
+    }
+    else
+        phases[0] += steps[0] * n;
+#else
+    for (int i = 0; i < count; ++i)
+        phases[i] += steps[i] * n;
+#endif
+}
+
+#if KERF_WAVE_RUNS
+float renderSub(const WarpVoice& w, uint32_t phase, uint32_t step, float* out, uint32_t count)
+{
+    const int shape = w.subShape;
+    const bool sine = shape == kSubSine, pulse = shape == kSubPulse;
+    static const WarpOsc kSine = [] {
+        WarpOsc osc;
+        osc.sine = 1.f;
+        return osc;
+    }();
+    steadyWave(kSine, sine ? kMorphWave : shape == kSubTriangle ? 2 : shape == kSubSaw ? 0 : 1, phase, step,
+               pulse ? w.subPw : 0x80000000u, out, count, nullptr);
+    if (pulse)
+    {
+        const float32x4_t offset = vdupq_n_f32(2.f * phaseUnit(w.subPw) - 1.f);
+        for (uint32_t j = 0; j < count; j += 4)
+            vst1q_f32(out + j, vsubq_f32(vld1q_f32(out + j), offset));
+    }
+    return sine ? 1.41421356f : shape == kSubTriangle || shape == kSubSaw ? 1.73205081f : 1.f;
+}
+#endif
+
+void traceLayer(WarpOsc& w, uint32_t step, uint32_t pw, float* out, uint32_t count)
+{
+    float run[kControlFrames];
+    for (uint32_t phase = 0; count;)
+    {
+        const uint32_t n = count < kControlFrames ? count : kControlFrames;
+        waveRun(w, w.wave, phase, step, pw, nullptr, run, n, nullptr);
+        std::memcpy(out, run, n * sizeof(float));
+        out += n;
+        count -= n;
+        phase += step * n;
+    }
 }
 
 int prepareShape(WarpOsc& osc, int base)
@@ -589,6 +821,51 @@ void tuneWarp(WarpOsc& w, int wave, uint32_t step, uint32_t pw)
     }
 }
 
+// Keep the scalar fallback loop (and its warpedOsc calls) off renderWarped's hot stack frame.
+KERF_INLINE bool renderWarpedScalar(Voice& voice, const VoiceId& id, Frame& f, Sources& sources, WarpVoice& warp,
+                                      SampleCoeffs& c, bool& tuned, uint32_t& i, uint32_t run, uint32_t count,
+                                      float sampleRate, float* out)
+{
+    auto tune = [&] {
+        if (!tuned)
+        {
+            const float drive = featureMix(c, f, warp);
+            tuneFrom(f, id, sampleRate, drive, c);
+            tuned = sources.settled();
+        }
+        controlVoice(voice, f, c);
+        auto retune = [&](WarpOsc& w, int wave, uint32_t step) {
+            constexpr unsigned dynamic = (1u << kWarpSync) | (1u << kWarpWindow) |
+                                         (1u << kWarpAsymUp) | (1u << kWarpAsymDown) | (1u << kWarpSqueeze);
+            if (dynamic & (1u << w.mode))
+                tuneWarp(w, wave, step, c.pwPhase);
+        };
+        retune(warp.osc[0], c.wave1, voice.step1);
+        retune(warp.osc[1], c.wave2, voice.step2);
+    };
+    for (const uint32_t end = i + run; i < end; ++i)
+    {
+        stepSources(f, sources);
+        if (voice.until == kSnap || voice.until == 0)
+            tune();
+        else
+        {
+            --voice.until;
+            featureMix(c, f, warp);
+        }
+        float l;
+        sampleVoiceWarped(voice, c, warp, l);
+        out[i] = 0.f + l;
+        if (voice.stage == kEnvOff)
+        {
+            sources.advance(count - i - 1);
+            std::memset(out + i + 1, 0, (count - i - 1) * sizeof(float));
+            return true;
+        }
+    }
+    return false;
+}
+
 // The shortest span worth a run: below it the checks cost more than the run saves (measured, 2 to 4).
 constexpr uint32_t kMinWarpRun = 3;
 
@@ -679,28 +956,8 @@ KERF_AUDIO_LINE uint32_t renderWarped(Voice& voice, const VoiceId& id, Frame& f,
         }
 
         // Otherwise the sample loop, up to the next tick.
-        for (const uint32_t end = i + run; i < end; ++i)
-        {
-            stepSources(f, sources);
-            if (voice.until == kSnap || voice.until == 0)
-            {
-                tune();
-            }
-            else
-            {
-                --voice.until;
-                featureMix(c, f, warp);
-            }
-            float l;
-            sampleVoiceWarped(voice, c, warp, l);
-            out[i] = 0.f + l;
-            if (voice.stage == kEnvOff)
-            {
-                sources.advance(count - i - 1);
-                std::memset(out + i + 1, 0, (count - i - 1) * sizeof(float));
-                return i + 1;
-            }
-        }
+        if (renderWarpedScalar(voice, id, f, sources, warp, c, tuned, i, run, count, sampleRate, out))
+            return i + 1;
     }
     return count;
 }

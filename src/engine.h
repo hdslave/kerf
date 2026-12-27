@@ -228,6 +228,24 @@ __attribute__((always_inline)) inline uint32_t pulsePhase(float value)
 int prepareShape(WarpOsc& osc, int base);
 void renderLayer(WarpOsc& w, uint32_t phase, uint32_t step, uint32_t pw, const float* mod, float* out,
                  uint32_t count, const uint32_t* widths);
+// Renders a unison stack's central layer (already in center) and its side layers into outL (and outR when wide),
+// advancing phases[0..count-1].
+struct StackView
+{
+    WarpOsc* waves;
+    uint32_t* phases;
+    const uint32_t* steps;
+    const float* left;
+    const float* right;
+    int count;
+};
+void renderStack(const StackView& s, const float* center, const float* other, bool wide, float* outL, float* outR,
+                 uint32_t n, uint32_t pw, const uint32_t* widths);
+// The sub oscillator, for at most kControlFrames samples. The buffer holds that many. Returns the factor that gives
+// all its shapes the same loudness.
+float renderSub(const WarpVoice& w, uint32_t phase, uint32_t step, float* out, uint32_t count);
+// Any number of samples from phase 0 on, for a picture of an oscillator that no other modulates.
+void traceLayer(WarpOsc& w, uint32_t step, uint32_t pw, float* out, uint32_t count);
 // A schematic for the panel. The state is local to the drawing thread.
 void previewOscillators(WarpOsc* pair, int wave1, int wave2, float pulse, int which, float* out, int count);
 

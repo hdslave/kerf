@@ -154,7 +154,7 @@ class Synth;
 class SynthScreen
 {
   public:
-    explicit SynthScreen(Synth& synth) : synth_(synth) {}
+    explicit SynthScreen(Synth& synth) : synth_(synth) { (void)spare_; }
     void open(int width, int height);
     void close() { endDrag(); pick_ = 0; opened_ = false; valid_ = false; }
     uint32_t paint(Canvas& c, bool full, sixteen_screen_rect_t* dirty, uint32_t maxDirty);
@@ -207,7 +207,7 @@ class SynthScreen
     int width_ = 0, height_ = 0;
     Rect rect_[16]; // with room to spare: the size of this class places the voice state behind it
     double grip_ = 0; // the value under a finger that holds a handle, also past either end
-    [[maybe_unused]] double spare_ = 0;
+    double spare_ = 0;
     View shown_{};
     bool valid_ = false, fullLayout_ = false;
     bool filterB_ = false; // which filter stands in the windows of the pages that show either one

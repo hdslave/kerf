@@ -243,7 +243,7 @@ void preview(WarpOsc* pair, int a, int b, float pulse, int which, float* out, in
     }
     const uint32_t width = pulsePhase(pulse), step = uint32_t((1ull << 33) / count);
     tuneWarp(osc, prepareShape(osc, which ? b : a), step, width);
-    renderLayer(osc, 0, step, width, nullptr, out, count, nullptr);
+    traceLayer(osc, step, width, out, count);
 }
 
 // One oscillator through its whole morph, from the base wave in front to the target at the back. The slice that
