@@ -1,8 +1,8 @@
-# hdslave Kerf 0.7.0 (development build)
+# hdslave Kerf 0.7.0
 
 **Downloads** · [Latest SP-16 release](https://github.com/hdslave/kerf/releases/latest). The file is `Kerf-<version>-SP-16.zip`. For 0.6.8 and earlier it is `hdslave-Kerf-<version>-SP16.zip`.
 
-**Current release 0.6.8** includes Umber Saw and Flare Saw Alt. The stereo stacks, filters, modulation matrix, new panel and 31 additional presets described here are in the 0.7.0 development build.
+**New in 0.7.0:** the panel over the knobs, stereo stacks, more filters, the modulation matrix, 31 additional presets, plain reset values and controls that stay under the finger. It has not run on a physical SP-16 yet. 0.6.8 added Umber Saw and Flare Saw Alt.
 
 **Try it in a minute.** Load Square Bass. Tap **Osc → Unison 1** and set K1 to **5 voices**. Widen the sound with K4. Tap **Filter → Filter A** and turn K1 to **Ladder 24**. Tap **Matrix → Mod 1+2** and set K1 to **Env 2**. Tap **Pick** over K2, then tap the framed column over **Cutoff**. Bring K3 up to **+28%**. Adjust the attack and decay on **Env → Env 2** to hear the sweep change.
 
@@ -249,7 +249,7 @@ State version 1 keeps the CLAP id, filename, preset keys and all original parame
 
 The counts cover complete CLAP process calls with events, using GCC 11.4 and `qemu-arm -cpu cortex-a9` at 44.1 kHz. Most calls use 64 frames. The split tests also exercise shorter blocks. Hardware timing and listening still need a physical SP-16 check.
 
-**0.7.0 development build.** Original patches take the original mono path. A second path handles oscillator warps, morphs and additional sub and noise shapes. The stereo path runs only for active stacks, oscillator pan, filter extensions or completed routes with nonzero depth. It reuses stack tuning and weights, accumulates stereo samples in NEON and updates only one filter history while the input is centred and no comb is selected. A voice that has already spread keeps both histories until reset. Inactive routes never enter the modulation loop. A host load or touch edit marks only the groups of six parameters that need checking.
+**0.7.0.** Original patches take the original mono path. A second path handles oscillator warps, morphs and additional sub and noise shapes. The stereo path runs only for active stacks, oscillator pan, filter extensions or completed routes with nonzero depth. It reuses stack tuning and weights, accumulates stereo samples in NEON and updates only one filter history while the input is centred and no comb is selected. A voice that has already spread keeps both histories until reset. Inactive routes never enter the modulation loop. A host load or touch edit marks only the groups of six parameters that need checking.
 
 | ARM test | Workloads | Reference instructions | Development instructions | Peak per call |
 | --- | ---: | ---: | ---: | ---: |
@@ -395,7 +395,7 @@ Documented by the standard or the template it is copied from: the block rules, t
 
 Chosen here, and not taken from a particular instrument: one voice, last-note priority with a held-note stack, the 16-frame control period, a 32-bit phase with PolyBLEP on a saw or square edge and PolyBLAMP on a triangle corner, a DC-centered pulse, the per-waveform gains, the one-pole envelope, the squared resonance curve, the drive curve and its cutoff opening, the output ceiling above half scale, the Taylor pitch and cutoff curves, the voice trim of 1.15, filter envelope of ±5 octaves, pressure of 2 octaves, the sub oscillator, oscillator 2's starting phase of 0.37, and the warp modes with their ranges (16 times for sync, 8 times for bend, 5% to 95% for asymmetry, a tenth for squeeze, two cycles for FM, 1/128 to 1/2 for quantize).
 
-The design leaves out hard sync, unison stacks, a wavetable and changes to the audio thread’s floating-point control register.
+The design leaves out wavetables and changes to the audio thread’s floating-point control register.
 
 ## Licence
 
