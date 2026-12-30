@@ -1,8 +1,8 @@
 # hdslave Kerf 0.7.0
 
-**Downloads** · [Latest SP-16 release](https://github.com/hdslave/kerf/releases/latest). The file is `Kerf-<version>-SP-16.zip`. For 0.6.8 and earlier it is `hdslave-Kerf-<version>-SP16.zip`.
+**Downloads** · [SP-16 0.7.0](https://github.com/hdslave/kerf/releases/download/v0.7.0/Kerf-0.7.0-SP-16.zip) · [Latest SP-16 release](https://github.com/hdslave/kerf/releases/latest). The file is `Kerf-<version>-SP-16.zip`. For 0.6.8 and earlier it is `hdslave-Kerf-<version>-SP16.zip`.
 
-**New in 0.7.0:** the panel over the knobs, stereo stacks, more filters, the modulation matrix, 31 additional presets, plain reset values and controls that stay under the finger. It has not run on a physical SP-16 yet. 0.6.8 added Umber Saw and Flare Saw Alt.
+**Current release [0.7.0](https://github.com/hdslave/kerf/releases/tag/v0.7.0)** brings the panel over the knobs, stereo stacks, more filters, the modulation matrix, 31 additional presets, plain reset values and controls that stay under the finger. It has not run on a physical SP-16 yet. 0.6.8 added Umber Saw and Flare Saw Alt.
 
 **Try it in a minute.** Load Square Bass. Tap **Osc → Unison 1** and set K1 to **5 voices**. Widen the sound with K4. Tap **Filter → Filter A** and turn K1 to **Ladder 24**. Tap **Matrix → Mod 1+2** and set K1 to **Env 2**. Tap **Pick** over K2, then tap the framed column over **Cutoff**. Bring K3 up to **+28%**. Adjust the attack and decay on **Env → Env 2** to hear the sweep change.
 
@@ -354,6 +354,7 @@ The L1 model uses separate 32 KiB four-way caches with 32-byte lines. The table 
 | 0.7.0 panel over the knobs, faster drawing | `e8b48f067aebb027292a5a2744ad99eb45e4d08e2415d0539b2f204cffa9b381` |
 | 0.7.0 panel over the knobs, ready-made contours | `ee2723fe4bf915d0a65a495b5258a6b9948559d38252e39bb2e06fbfee4a84ad` |
 | 0.7.0 vectorized stereo and oscillator runs | `6d60c37ffa85d3e9c02b9b5b9c8e8aa34e564d99e570f714997b1508b49a15f8` |
+| 0.7.0 release at `7320f50` | `6d60c37ffa85d3e9c02b9b5b9c8e8aa34e564d99e570f714997b1508b49a15f8` |
 
 The separate voice benchmark returns `0661c22c`, `2f269262` and `738c3908` after 1, 32 and 200 blocks. The ARM plug-in test checks all nineteen preset fingerprints. Desktop and unit tests cover block splits, output bounds, note ends, automation, live preset changes and state recall.
 
