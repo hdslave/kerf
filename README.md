@@ -6,7 +6,7 @@
 
 **Try it in a minute.** Load Square Bass. Tap **Osc → Unison 1** and set K1 to **5 voices**. Widen the sound with K4. Tap **Filter → Filter A** and turn K1 to **Ladder 24**. Tap **Matrix → Mod 1+2** and set K1 to **Env 2**. Tap **Pick** over K2, then tap the framed column over **Cutoff**. Bring K3 up to **+28%**. Adjust the attack and decay on **Env → Env 2** to hear the sweep change.
 
-A monophonic subtractive synthesizer with stereo output for the Pioneer DJ TORAIZ SP-16, built to [sp16plugins](https://github.com/hdslave/sp16plugins) SPEC 0.2. The CLAP id is `com.hdslave.kerf` and the file is `Kerf.clap`. Both are permanent once a project has saved them. Kerf is a working name.
+A monophonic subtractive synthesizer with stereo output for the Pioneer DJ TORAIZ SP-16, built to [sp16plugins](https://github.com/PimpMySP16/sp16plugins) SPEC 0.2. The CLAP id is `com.hdslave.kerf` and the file is `Kerf.clap`. Both are permanent once a project has saved them. Kerf is a working name.
 
 It is an original instrument. It is not a model of any commercial synthesizer.
 
